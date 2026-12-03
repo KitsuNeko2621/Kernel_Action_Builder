@@ -1,6 +1,7 @@
 name: Build Kernel (AIO)
 
-# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 23.
+# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 21.
+# gpu_oc raises the GPU max OPP (see patch_gpu_oc in patch_kernel.sh).
 # Features merged in from the "experiment" workflow (NoMount, swappiness, zram,
 # low-RAM mode, VM tuning, localversion, stable mode, extra toolchains, list_tags) live in
 # scripts that this file writes to .ci-scripts/ at the start of the run, so it works as a single file.
@@ -13,12 +14,12 @@ on:
         description: 'Kernel Repository URL'
         required: true
         type: string
-        default: 'https://github.com/KitsuNeko2621/android_kernel_realme_mt6785_Elohim.git'
+        default: 'https://github.com/kardebayan/android_kernel_realme_nemo.git'
       kernel_branch:
         description: 'Kernel Branch (empty = repository default branch)'
         required: false
         type: string
-        default: 'lineage-24.0'
+        default: 'seventeen'
       defconfig:
         description: 'defconfig name(s), space-separated (empty = auto-detect)'
         required: false
@@ -28,33 +29,14 @@ on:
         description: 'Config fragments, space-separated (e.g. vendor/RM6785.config)'
         required: false
         type: string
-        default: 'vendor/RM6785.config'
+        default: 'vendor/nemo.config'
       private_repo_token:
         description: 'GitHub Token (only if kernel repo is private; the KERNEL_REPO_TOKEN secret is used when empty)'
         required: false
         type: string
         default: ''
 
-      # ── Root ──────────────────────────────────────────────────────────────
-      enable_ksu:
-        description: 'Enable KernelSU'
-        required: true
-        type: boolean
-        default: false
-      ksu_variant:
-        description: 'KernelSU Variant (only if KSU enabled). xxKSU / SukiSU / BakaSU'
-        required: false
-        type: choice
-        options:
-          - 'xxKSU'
-          - 'SukiSU'
-          - 'BakaSU'
-        default: 'BakaSU'
-      enable_susfs:
-        description: 'Enable SUSFS (ignored by xxKSU)'
-        required: false
-        type: boolean
-        default: false
+      # ── NoMount ───────────────────────────────────────────────────────────
       enable_nomount:
         description: 'Enable NoMount (VFS path redirection; needs the NoMount metamodule + root to be useful)'
         required: true
@@ -68,7 +50,7 @@ on:
 
       # ── Tuning ────────────────────────────────────────────────────────────
       stable_mode:
-        description: 'Stable mode: disables KernelSU/SUSFS, NoMount, low-RAM mode, swappiness and VM/zram patches (baseline build for bootloop hunting)'
+        description: 'Stable mode: disables NoMount, low-RAM mode, GPU OC, swappiness and VM/zram patches (baseline build for bootloop hunting)'
         required: true
         type: boolean
         default: false
@@ -77,6 +59,11 @@ on:
         required: true
         type: boolean
         default: true
+      gpu_oc:
+        description: 'GPU overclock: highest GPU clock in MHz to unlock (e.g. 900, 880, 850; 806 = stock G90T). Enter off to leave the GPU table untouched'
+        required: false
+        type: string
+        default: '900'
       swappiness_default:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
@@ -234,13 +221,11 @@ jobs:
       INPUT_KERNEL_BRANCH: ${{ inputs.kernel_branch }}
       INPUT_DEFCONFIG: ${{ inputs.defconfig }}
       INPUT_FRAGMENTS: ${{ inputs.config_fragments }}
-      INPUT_ENABLE_KSU: ${{ inputs.enable_ksu }}
-      INPUT_KSU_VARIANT: ${{ inputs.ksu_variant }}
-      INPUT_ENABLE_SUSFS: ${{ inputs.enable_susfs }}
       INPUT_ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
       INPUT_NOMOUNT_REF: ${{ inputs.nomount_ref }}
       INPUT_STABLE_MODE: ${{ inputs.stable_mode }}
       INPUT_VM_TUNE: ${{ inputs.vm_tune }}
+      INPUT_GPU_OC: ${{ inputs.gpu_oc }}
       INPUT_SWAPPINESS_DEFAULT: ${{ inputs.swappiness_default }}
       INPUT_SWAPPINESS_LOCK: ${{ inputs.swappiness_lock }}
       INPUT_LOWRAM_MODE: ${{ inputs.lowram_mode }}
@@ -285,7 +270,7 @@ jobs:
           # later steps. Everything is exported to $GITHUB_ENV.
           #
           # stable_mode = conservative comparison build (handy when hunting a bootloop):
-          # it switches off KernelSU/SUSFS, NoMount, low-RAM mode, swappiness and VM/zram patches.
+          # it switches off NoMount, low-RAM mode, GPU OC, swappiness and VM/zram patches.
           set -euo pipefail
           source "$(dirname "$0")/common.sh"
 
@@ -294,12 +279,12 @@ jobs:
           b() { [ "$(trim "${1:-}")" = "true" ] && echo 1 || echo 0; }   # "true" -> 1, anything else -> 0
 
           STABLE=$(b "${INPUT_STABLE_MODE:-false}")
-          ENABLE_KSU=$(trim "${INPUT_ENABLE_KSU:-false}")
           NOMOUNT=$(b "${INPUT_ENABLE_NOMOUNT:-false}")
           VM_TUNE=$(b "${INPUT_VM_TUNE:-false}")
           SWAPPINESS_LOCK=$(b "${INPUT_SWAPPINESS_LOCK:-false}")
           SWAPPINESS_DEFAULT=$(trim "${INPUT_SWAPPINESS_DEFAULT:-off}")
           LOWRAM_MODE=$(trim "${INPUT_LOWRAM_MODE:-off}")
+          GPU_OC=$(trim "${INPUT_GPU_OC:-off}")
           LOWRAM_AGGRESSIVE=$(b "${INPUT_AGGRESSIVE_DEBUG_OFF:-false}")
           ZRAM_MIN_PERCENT=$(trim "${INPUT_ZRAM_SIZE_PERCENT:-0}")
           ZRAM_MIN_PERCENT="${ZRAM_MIN_PERCENT%\%}"          # accept "100%"
@@ -314,6 +299,14 @@ jobs:
             if ! [[ "${SWAPPINESS_DEFAULT}" =~ ^[0-9]+$ ]] || [ "${SWAPPINESS_DEFAULT}" -gt 200 ]; then
               log_error "swappiness_default must be a number 0-200 or 'off' (got '${SWAPPINESS_DEFAULT}')"; exit 1
             fi
+          fi
+
+          # ── GPU OC: "off" disables the patch, otherwise a clock in MHz (or a bare OPP index < 100) ──
+          GPU_OC="${GPU_OC,,}"; GPU_OC="${GPU_OC%mhz}"
+          if [ -z "${GPU_OC}" ] || [ "${GPU_OC}" = "off" ] || [ "${GPU_OC}" = "0" ]; then
+            GPU_OC=off
+          elif ! [[ "${GPU_OC}" =~ ^[0-9]+$ ]] || [ "${GPU_OC}" -gt 1200 ]; then
+            log_error "gpu_oc must be a clock in MHz (e.g. 900) or 'off' (got '${INPUT_GPU_OC}')"; exit 1
           fi
 
           # ── zram size: 0 = unchanged ───────────────────────────────────────────────
@@ -331,9 +324,9 @@ jobs:
 
           # ── stable mode overrides everything above ─────────────────────────────────
           if [ "${STABLE}" = "1" ]; then
-            ENABLE_KSU="false"; NOMOUNT=0; VM_TUNE=0
+            NOMOUNT=0; VM_TUNE=0; GPU_OC=off
             SWAPPINESS_PATCH=0; LOWRAM=0; ZRAM_MIN_PERCENT=0
-            log_info "stable_mode ON: KernelSU/SUSFS, NoMount, low-RAM, swappiness and VM/zram patches are disabled."
+            log_info "stable_mode ON: NoMount, low-RAM, swappiness and VM/zram patches are disabled."
           fi
 
           # ── toolchain ──────────────────────────────────────────────────────────────
@@ -343,10 +336,10 @@ jobs:
 
           {
             echo "STABLE=${STABLE}"
-            echo "ENABLE_KSU=${ENABLE_KSU}"
             echo "NOMOUNT=${NOMOUNT}"
             echo "NOMOUNT_REF=${INPUT_NOMOUNT_REF:-dev}"
             echo "VM_TUNE=${VM_TUNE}"
+            echo "GPU_OC=${GPU_OC}"
             echo "SWAPPINESS_PATCH=${SWAPPINESS_PATCH}"
             echo "SWAPPINESS_DEFAULT=${SWAPPINESS_DEFAULT}"
             echo "SWAPPINESS_LOCK=${SWAPPINESS_LOCK}"
@@ -359,7 +352,7 @@ jobs:
             echo "GF_CLANG_VERSION=${INPUT_CLANG_VERSION:-latest}"
           } >> "${GITHUB_ENV}"
 
-          log_info "Resolved: ksu=${ENABLE_KSU}/${INPUT_KSU_VARIANT:-}, nomount=${NOMOUNT}, vm_tune=${VM_TUNE}, swappiness=${SWAPPINESS_PATCH}(${SWAPPINESS_DEFAULT}, lock=${SWAPPINESS_LOCK}), lowram=${LOWRAM}(${ZRAM_COMP}), zram_min=${ZRAM_MIN_PERCENT}%, clang=${CLANG_TYPE}"
+          log_info "Resolved: nomount=${NOMOUNT}, vm_tune=${VM_TUNE}, gpu_oc=${GPU_OC}, swappiness=${SWAPPINESS_PATCH}(${SWAPPINESS_DEFAULT}, lock=${SWAPPINESS_LOCK}), lowram=${LOWRAM}(${ZRAM_COMP}), zram_min=${ZRAM_MIN_PERCENT}%, clang=${CLANG_TYPE}"
           CI_SCRIPT_RESOLVE_OPTIONS_EOF
           cat > .ci-scripts/telegram_common.sh <<'CI_SCRIPT_TELEGRAM_COMMON_EOF'
           #!/usr/bin/env bash
@@ -636,7 +629,7 @@ jobs:
           cat > .ci-scripts/patch_kernel.sh <<'CI_SCRIPT_PATCH_KERNEL_EOF'
           #!/usr/bin/env bash
           # Source-level patches applied to the cloned kernel (all idempotent):
-          #   swappiness, VM tuning, DTB-only Image.gz-dtb, zram compressor, zram minimum size.
+          #   GPU OC, swappiness, VM tuning, DTB-only Image.gz-dtb, zram compressor, zram minimum size.
           # Toggles come from resolve_options.sh (SWAPPINESS_PATCH, VM_TUNE, LOWRAM, ZRAM_MIN_PERCENT, ...).
           set -uo pipefail
           source "$(dirname "$0")/common.sh"
@@ -645,6 +638,71 @@ jobs:
           DTB_ONLY="${DTB_ONLY:-1}"
           VM_PAGE_CLUSTER="${VM_PAGE_CLUSTER:-0}"
           VM_WATERMARK_SCALE="${VM_WATERMARK_SCALE:-30}"
+
+          # ── GPU overclock: unlock the OPPs above the stock maximum ─────────────────
+          # mtk_gpufreq_core.c keeps ONE table with every OPP (idx 0 = fastest, 900 MHz) and picks the first
+          # usable index per efuse segment (g_segment_max_opp_idx). Helio G90T (MT6785T = Realme 6) starts
+          # at idx 14/15 (~806-821 MHz); the faster rows above it are only used by the G95 (MT6785U) segment.
+          # This patch lowers that start index for the T segment (and the "unknown efuse" fallback), so the
+          # faster rows become reachable. Voltages come from the same table (no manual voltage change).
+          patch_gpu_oc() {
+            [ "${GPU_OC:-off}" = "off" ] && return 0
+            log_info "Patch GPU OC: max clock ${GPU_OC} MHz"
+            python3 - "${KERNEL_DIR}" "${GPU_OC}" <<'PY' 2>&1 | tee -a "${BUILD_LOG}"
+          import os, re, sys
+          root, want = sys.argv[1], int(sys.argv[2])
+          files = []
+          for d, _, fs in os.walk(os.path.join(root, "drivers")):
+              if "mtk_gpufreq_core.c" in fs and "mt6785" in d:
+                  files.append(os.path.join(d, "mtk_gpufreq_core.c"))
+          if not files:
+              print("[ERROR] mt6785 mtk_gpufreq_core.c not found under drivers/")
+              sys.exit(1)
+          ok = 0
+          for f in files:
+              rel = os.path.relpath(f, root)
+              src = open(f).read()
+              if "g_segment_max_opp_idx" not in src or "MT6785T_SEGMENT" not in src:
+                  print(f"[SKIP] {rel}: not the MT6785 segment driver")
+                  continue
+              # OPP table (freq per idx) from the header next to the .c; the table in the .c refers to it
+              hdr = f[:-1] + "h"
+              freqs = {}
+              if os.path.exists(hdr):
+                  h = open(hdr).read()
+                  freqs = {int(i): int(k) for i, k in re.findall(r"SEG_GPU_DVFS_FREQ(\d+)\s+\((\d+)\)", h)}
+              if want < 100:
+                  idx = want                      # bare OPP index
+              elif freqs:
+                  cand = [i for i, k in freqs.items() if k <= want * 1000]
+                  if not cand:
+                      print(f"[ERROR] {rel}: no OPP at or below {want} MHz")
+                      sys.exit(1)
+                  idx = min(cand)                 # fastest OPP not above the request
+              else:
+                  print(f"[ERROR] {rel}: OPP table not found in the header, pass an OPP index (0-42) instead")
+                  sys.exit(1)
+              if freqs and idx not in freqs:
+                  print(f"[ERROR] {rel}: OPP index {idx} does not exist")
+                  sys.exit(1)
+              t = re.compile(r"(g_segment_id == MT6785T_SEGMENT\)\s*\n\s*g_segment_max_opp_idx = )(\d+)(;)")
+              e = re.compile(r"(\n\s*else\s*\n\s*g_segment_max_opp_idx = )(\d+)(;)")
+              m_t, m_e = t.search(src), e.search(src)
+              if not m_t:
+                  print(f"[ERROR] {rel}: MT6785T segment line not found (different source?)")
+                  sys.exit(1)
+              old = m_t.group(2)
+              src = t.sub(lambda m: m.group(1) + str(idx) + m.group(3), src, count=1)
+              if m_e:
+                  src = e.sub(lambda m: m.group(1) + str(idx) + m.group(3), src, count=1)
+              open(f, "w").write(src)
+              mhz = f"{freqs[idx] // 1000} MHz" if idx in freqs else "?"
+              print(f"[PATCH] {rel}: MT6785T max OPP idx {old} -> {idx} ({mhz})")
+              ok += 1
+          sys.exit(0 if ok else 1)
+          PY
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "GPU OC patch failed, stopping the build."; exit 1; }
+          }
 
           # ── swappiness (max 100 -> 200, default value, optional lock) ──────────────
           patch_swappiness() {
@@ -818,6 +876,7 @@ jobs:
             [ "${PIPESTATUS[0]}" -eq 0 ] || log_warn "zram size patch skipped (see message above)."
           }
 
+          patch_gpu_oc
           patch_swappiness
           patch_vm_tuning
           patch_dtb_append
@@ -867,67 +926,6 @@ jobs:
           log_success "NoMount: $(git -C "${nm}" log -1 --format='%h %s')"
           set_env NOMOUNT_COMMIT "$(git -C "${nm}" rev-parse --short HEAD)"
           CI_SCRIPT_SETUP_NOMOUNT_EOF
-          cat > .ci-scripts/setup_ksu.sh <<'CI_SCRIPT_SETUP_KSU_EOF'
-          #!/usr/bin/env bash
-          set -e
-          source "$(dirname "$0")/common.sh"
-          cd "${KERNEL_DIR}"
-
-          # ── Stock fallback ──────────────────────────────────────────────────────────
-          if [ "${ENABLE_KSU}" != "true" ]; then
-            {
-              echo "KSU_VARIANT=Stock"
-              echo "SUSFS_ENABLED=false"
-              echo "BUILD_VARIANT=Normal"
-            } >> "$GITHUB_ENV"
-            exit 0
-          fi
-
-          # ── Variants ────────────────────────────────────────────────────────────────
-          case "${KSU_VARIANT_INPUT}" in
-            xxKSU)
-              curl -LSs "https://raw.githubusercontent.com/backslashxx/KernelSU/master/kernel/setup.sh" | bash -s master
-              KSU_BRANCH="master"; SUSFS="false"
-              KSU_REPO="https://github.com/backslashxx/KernelSU"
-              if [ "${ENABLE_SUSFS}" == "true" ]; then
-                echo "::warning::xxKSU does not support SUSFS — flag ignored."
-              fi
-              ;;
-            SukiSU)
-              if [ "${ENABLE_SUSFS}" == "true" ]; then
-                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
-                KSU_BRANCH="main"; SUSFS="true"
-              else
-                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s builtin
-                KSU_BRANCH="builtin"; SUSFS="false"
-              fi
-              KSU_REPO="https://github.com/SukiSU-Ultra/SukiSU-Ultra"
-              ;;
-            BakaSU)
-              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
-              KSU_BRANCH="main"
-              KSU_REPO="https://github.com/Baka-SU/BakaSU"
-              SUSFS="${ENABLE_SUSFS}"
-              ;;
-            *)
-              log_error "Unknown KernelSU variant: '${KSU_VARIANT_INPUT}'"; exit 1
-              ;;
-          esac
-
-          if [ "${SUSFS}" == "true" ]; then
-            BUILD_VARIANT="KernelSU + SUSFS"
-          else
-            BUILD_VARIANT="KernelSU"
-          fi
-
-          {
-            echo "KSU_VARIANT=${KSU_VARIANT_INPUT}"
-            echo "KSU_BRANCH=${KSU_BRANCH}"
-            echo "KSU_REPO=${KSU_REPO}"
-            echo "SUSFS_ENABLED=${SUSFS}"
-            echo "BUILD_VARIANT=${BUILD_VARIANT}"
-          } >> "$GITHUB_ENV"
-          CI_SCRIPT_SETUP_KSU_EOF
           cat > .ci-scripts/build_kernel.sh <<'CI_SCRIPT_BUILD_KERNEL_EOF'
           #!/usr/bin/env bash
           set -eo pipefail
@@ -1002,15 +1000,8 @@ jobs:
           echo "=== Generating defconfig: ${DEFCONFIG} ===" | tee -a "$BUILD_LOG"
           make "${MAKE_ARGS[@]}" "${DEFCONFIG_LIST[@]}" 2>&1 | tee -a "$BUILD_LOG"
 
-          # ── config fragments (ksu.config is appended when KernelSU is enabled) ──
+          # ── config fragments ──
           FRAGMENTS="${CONFIG_FRAGMENTS}"
-          if [ "${ENABLE_KSU}" == "true" ]; then
-            if [ -n "${FRAGMENTS}" ]; then
-              FRAGMENTS="${FRAGMENTS} ksu.config"
-            else
-              FRAGMENTS="ksu.config"
-            fi
-          fi
 
           if [ -n "${FRAGMENTS}" ]; then
             echo "=== Merging config fragments: ${FRAGMENTS} ===" | tee -a "$BUILD_LOG"
@@ -1302,16 +1293,9 @@ jobs:
           cd AnyKernel
           TIMESTAMP=$(date +"%Y%m%d-%H%M")
 
-          if [ "${KSU_VARIANT}" != "Stock" ]; then
-            if [ "${SUSFS_ENABLED}" == "true" ]; then
-              ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-${KSU_VARIANT}-SUSFS"
-            else
-              ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-${KSU_VARIANT}"
-            fi
-          else
-            ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
-          fi
+          ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
           [ "${NOMOUNT:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-NoMount"
+          [ "${GPU_OC:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-GPUOC"
           [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
           ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
 
@@ -1341,11 +1325,10 @@ jobs:
           COMMIT_MSG_ESC=$(esc "${KERNEL_COMMIT_MSG}")
           COMMIT_URL_ESC=$(esc_url "${KERNEL_COMMIT_URL}")
           TIME_ESC=$(esc "${duration_min}m ${duration_sec}s")
-          KSU_ESC=$(esc "${KSU_VARIANT}")
           RUN_URL_ESC=$(esc_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
 
           # ── build variant (+ NoMount / Stable) ──────────────────────────────────────
-          VARIANT="${BUILD_VARIANT}"
+          VARIANT="Normal"
           if [ "${STABLE:-0}" = "1" ]; then
             VARIANT="${VARIANT} (Stable)"
           elif [ "${NOMOUNT:-0}" = "1" ]; then
@@ -1365,6 +1348,9 @@ jobs:
           elif [ "${ZRAM_MIN_PERCENT:-0}" != "0" ]; then
             zr="min ${ZRAM_MIN_PERCENT}% RAM"
           fi
+
+          gpu="off"
+          [ "${GPU_OC:-off}" != "off" ] && gpu="max ${GPU_OC} MHz"
 
           # ── toolchain ───────────────────────────────────────────────────────────────
           case "${CLANG_TYPE:-}" in
@@ -1389,14 +1375,10 @@ jobs:
           printf '*Time:* %s\n'        "${TIME_ESC}"                    >> "$CAPTION_FILE"
           printf '*Build Variant:* %s\n' "${VARIANT_ESC}"               >> "$CAPTION_FILE"
           printf '*Kernel:* %s\n'      "$(esc "${KERNEL_RELEASE:-?}")"  >> "$CAPTION_FILE"
-          printf '*KernelSU:* %s\n'    "${KSU_ESC}"                     >> "$CAPTION_FILE"
+          printf '*GPU OC:* %s\n'     "$(esc "${gpu}")"                >> "$CAPTION_FILE"
           printf '*Swappiness:* %s\n'  "$(esc "${swap}")"               >> "$CAPTION_FILE"
           printf '*Zram:* %s\n'        "$(esc "${zr}")"                 >> "$CAPTION_FILE"
           printf '*Clang:* %s\n'       "${CLANG_ESC}"                   >> "$CAPTION_FILE"
-
-          if [ "${KSU_VARIANT}" != "Stock" ]; then
-            printf '*Manager:* [Download](%s)\n' "$(esc_url "${KSU_REPO}/releases/latest")" >> "$CAPTION_FILE"
-          fi
 
           if [ -n "${CUSTOM_NOTE}" ]; then
             printf '\n*Note:* %s\n' "$(esc "${CUSTOM_NOTE}")"           >> "$CAPTION_FILE"
@@ -1432,20 +1414,7 @@ jobs:
           RUN_URL_ESC=$(esc_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
 
           # The failure may have happened before the options were resolved: fall back to raw inputs
-          KSU_ON="${ENABLE_KSU:-${INPUT_ENABLE_KSU:-false}}"
-          if [ "${INPUT_STABLE_MODE:-false}" = "true" ]; then KSU_ON="false"; fi
-
-          if [ -n "${BUILD_VARIANT}" ]; then
-            VARIANT_TAG="${BUILD_VARIANT}"
-          elif [ "${KSU_ON}" == "true" ]; then
-            if [ "${INPUT_ENABLE_SUSFS}" == "true" ] && [ "${KSU_VARIANT_INPUT}" != "xxKSU" ]; then
-              VARIANT_TAG="KernelSU + SUSFS"
-            else
-              VARIANT_TAG="KernelSU"
-            fi
-          else
-            VARIANT_TAG="Normal"
-          fi
+          VARIANT_TAG="Normal"
 
           if [ "${INPUT_STABLE_MODE:-false}" = "true" ]; then
             VARIANT_TAG="${VARIANT_TAG} (Stable)"
@@ -1467,10 +1436,6 @@ jobs:
           fi
 
           printf '*Build Variant:* %s\n' "$(esc "${VARIANT_TAG}")" >> "$MSG_FILE"
-
-          if [ "${KSU_ON}" == "true" ]; then
-            printf '*KernelSU:* %s\n' "$(esc "${KSU_VARIANT_INPUT:-N/A}")" >> "$MSG_FILE"
-          fi
 
           if [ -n "${CUSTOM_NOTE}" ]; then
             printf '\n*Note:* %s\n' "$(esc "${CUSTOM_NOTE}")" >> "$MSG_FILE"
@@ -1565,13 +1530,6 @@ jobs:
       - name: Setup NoMount
         run: bash .ci-scripts/setup_nomount.sh
 
-      # ── KernelSU / variant selection ──────────────────────────────────────
-      - name: Setup KernelSU / Build Variant
-        env:
-          KSU_VARIANT_INPUT: ${{ inputs.ksu_variant }}
-          ENABLE_SUSFS:      ${{ inputs.enable_susfs }}
-        run: bash .ci-scripts/setup_ksu.sh
-
       # ── Build ─────────────────────────────────────────────────────────────
       - name: Build Kernel
         run: bash .ci-scripts/build_kernel.sh
@@ -1614,6 +1572,5 @@ jobs:
       - name: Send Failure Notification to Telegram
         if: failure()
         env:
-          CUSTOM_NOTE:         ${{ inputs.custom_note }}
-          KSU_VARIANT_INPUT:   ${{ inputs.ksu_variant }}
+          CUSTOM_NOTE: ${{ inputs.custom_note }}
         run: bash .ci-scripts/notify_failure.sh
