@@ -1,6 +1,7 @@
 name: Build Kernel (U)
 
-# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 23.
+# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 25 (the maximum).
+# gpu_oc / gpu_sysfs are applied by .github/scripts/patch_gpu.sh (GPU max OPP + /sys/kernel/gpu/* for Franco Kernel Manager).
 # Features merged in from the "experiment" workflow (NoMount, swappiness, zram,
 # low-RAM mode, VM tuning, localversion, stable mode, extra toolchains, list_tags) live in
 # .github/scripts/*.sh -- nothing is embedded in this file.
@@ -68,12 +69,22 @@ on:
 
       # ── Tuning ────────────────────────────────────────────────────────────
       stable_mode:
-        description: 'Stable mode: disables KernelSU/SUSFS, NoMount, low-RAM mode, swappiness and VM/zram patches (baseline build for bootloop hunting)'
+        description: 'Stable mode: disables KernelSU/SUSFS, NoMount, low-RAM mode, GPU OC, GPU sysfs, swappiness and VM/zram patches (baseline build for bootloop hunting)'
         required: true
         type: boolean
         default: false
       vm_tune:
         description: 'RAM tuning for zram + gaming (page-cluster 0, watermark_scale_factor 30)'
+        required: true
+        type: boolean
+        default: true
+      gpu_oc:
+        description: 'GPU overclock: highest GPU clock in MHz to unlock (e.g. 900, 880, 850; 806 = stock G90T). Enter off to leave the GPU table untouched'
+        required: false
+        type: string
+        default: '900'
+      gpu_sysfs:
+        description: 'GPU info for Franco Kernel Manager: adds /sys/kernel/gpu/* (clock, load, min/max, freq table). Ignored in stable mode'
         required: true
         type: boolean
         default: true
@@ -241,6 +252,8 @@ jobs:
       INPUT_NOMOUNT_REF: ${{ inputs.nomount_ref }}
       INPUT_STABLE_MODE: ${{ inputs.stable_mode }}
       INPUT_VM_TUNE: ${{ inputs.vm_tune }}
+      INPUT_GPU_OC: ${{ inputs.gpu_oc }}
+      INPUT_GPU_SYSFS: ${{ inputs.gpu_sysfs }}
       INPUT_SWAPPINESS_DEFAULT: ${{ inputs.swappiness_default }}
       INPUT_SWAPPINESS_LOCK: ${{ inputs.swappiness_lock }}
       INPUT_LOWRAM_MODE: ${{ inputs.lowram_mode }}
@@ -328,6 +341,10 @@ jobs:
       # ── Source patches (swappiness, VM tuning, DTB, zram) ─────────────────
       - name: Patch Kernel Source
         run: bash .github/scripts/patch_kernel.sh
+
+      # ── GPU OC + GPU sysfs (Franco Kernel Manager) ────────────────────────
+      - name: Patch GPU (OC + sysfs for FKM)
+        run: bash .github/scripts/patch_gpu.sh
 
       # ── NoMount ───────────────────────────────────────────────────────────
       - name: Setup NoMount
