@@ -1,0 +1,195 @@
+name: Build Neko-Kernel RMX2001 (4.14)
+
+# Build kernel android_kernel_realme_RMX2001 (base Linux 4.14.141) untuk device RMX2001 (nemo),
+# ditujukan untuk di-boot di atas STOCK RealmeUI 1 B65 lewat `fastboot boot` (BUKAN flash permanen).
+#
+# Fitur:
+#  - Toolchain: Proton Clang (kdrag0n/proton-clang)
+#  - CONFIG_LOCALVERSION = "-Neko-Kernel"
+#  - Patch NoMount (maxsteeel/nomount) ditempel ke source sebelum build
+#  - Config APatch-ready (KALLSYMS, KALLSYMS_ALL, DEBUG_KERNEL) - patching root APatch
+#    dilakukan belakangan di device lewat APatch Manager, BUKAN di workflow ini
+#  - Hasil akhir: boot.img siap `fastboot boot` (pakai ramdisk dari boot.img stock B65 yang kamu upload)
+#
+# CATATAN PENTING (baca sebelum pakai):
+#  - Modul vendor closed-source stock (WiFi/BT/dll) kemungkinan besar TIDAK akan load di kernel ini,
+#    karena stock B65 pakai CONFIG_MODVERSIONS dan modul vendor dikompilasi dengan Module.symvers
+#    dari build internal Realme yang tidak tersedia di source terbuka ini.
+#  - SELALU tes dengan `fastboot boot boot_neko.img` dulu. JANGAN `fastboot flash boot` sebelum
+#    yakin device bisa boot normal, supaya kalau gagal tinggal reboot pakai boot.img stock asli.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: 'URL repo kernel RMX2001 (4.14)'
+        required: true
+        type: string
+        default: 'https://github.com/officialputuid/android_kernel_realme_RMX2001.git'
+      kernel_branch:
+        description: 'Branch kernel (kosongkan = default repo)'
+        required: false
+        type: string
+        default: ''
+      defconfig:
+        description: 'Defconfig yang dipakai'
+        required: true
+        type: string
+        default: 'RMX2001_defconfig'
+      localversion:
+        description: 'CONFIG_LOCALVERSION (tanpa spasi)'
+        required: true
+        type: string
+        default: '-Neko-Kernel'
+      apply_nomount:
+        description: 'Tempel patch NoMount ke source sebelum build'
+        required: true
+        type: boolean
+        default: true
+      nomount_repo:
+        description: 'Repo NoMount'
+        required: false
+        type: string
+        default: 'https://github.com/maxsteeel/nomount.git'
+      enable_apatch_config:
+        description: 'Aktifkan config yang dibutuhkan APatch (KALLSYMS dkk) - patching root tetap di device lewat APatch Manager'
+        required: true
+        type: boolean
+        default: true
+      proton_clang_repo:
+        description: 'Repo Proton Clang'
+        required: false
+        type: string
+        default: 'https://github.com/kdrag0n/proton-clang.git'
+      stock_boot_img_artifact_note:
+        description: 'Catatan: upload boot.img stock B65 sebagai artifact repo terpisah atau base64 secret jika mau auto-repack; default hanya pack Image.gz mentah'
+        required: false
+        type: string
+        default: ''
+      zip_name:
+        description: 'Awalan nama hasil'
+        required: false
+        type: string
+        default: 'Neko-RMX2001'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Install dependency build kernel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev dwarves \
+            build-essential kmod cpio rsync git curl unzip \
+            python3 python3-pip device-tree-compiler \
+            android-sdk-libsparse-utils
+
+      - name: Clone source kernel RMX2001
+        env:
+          REPO: ${{ inputs.kernel_repo }}
+          BRANCH: ${{ inputs.kernel_branch }}
+        run: |
+          cd "$HOME"
+          if [ -n "$BRANCH" ]; then
+            git clone --depth=1 -b "$BRANCH" "$REPO" kernel_src
+          else
+            git clone --depth=1 "$REPO" kernel_src
+          fi
+
+      - name: Clone Proton Clang
+        env:
+          PC_REPO: ${{ inputs.proton_clang_repo }}
+        run: |
+          cd "$HOME"
+          git clone --depth=1 "$PC_REPO" proton-clang
+          echo "$HOME/proton-clang/bin" >> "$GITHUB_PATH"
+
+      - name: Clone & tempel patch NoMount
+        if: ${{ inputs.apply_nomount }}
+        env:
+          NM_REPO: ${{ inputs.nomount_repo }}
+        run: |
+          cd "$HOME"
+          git clone --depth=1 "$NM_REPO" nomount
+          cd kernel_src
+          # Cari file patch yang paling cocok untuk kernel 4.14 di dalam repo NoMount.
+          # Nama file bisa berubah antar rilis, jadi dicari otomatis.
+          PATCH_FILE="$(find "$HOME/nomount" -iname '*4.14*' -o -iname '*kernel*.patch' | sort | head -n1)"
+          if [ -z "$PATCH_FILE" ]; then
+            echo "::error::Patch NoMount untuk 4.14 tidak ditemukan otomatis di repo. Cek nama file patch di $HOME/nomount lalu isi manual."
+            find "$HOME/nomount" -iname "*.patch"
+            exit 1
+          fi
+          echo "Memakai patch: $PATCH_FILE"
+          patch -p1 --fuzz=10 < "$PATCH_FILE"
+
+      - name: Set CONFIG_LOCALVERSION & config APatch di defconfig
+        env:
+          DEFCONFIG: ${{ inputs.defconfig }}
+          LOCALVERSION: ${{ inputs.localversion }}
+          ENABLE_APATCH: ${{ inputs.enable_apatch_config }}
+        run: |
+          cd "$HOME/kernel_src"
+          DCFG="arch/arm64/configs/${DEFCONFIG}"
+          if [ ! -f "$DCFG" ]; then
+            echo "::error::Defconfig $DCFG tidak ditemukan"; exit 1
+          fi
+
+          # LOCALVERSION
+          if grep -q '^CONFIG_LOCALVERSION=' "$DCFG"; then
+            sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"${LOCALVERSION}\"|" "$DCFG"
+          else
+            echo "CONFIG_LOCALVERSION=\"${LOCALVERSION}\"" >> "$DCFG"
+          fi
+
+          # Config yang dibutuhkan APatch (tidak build APatch di sini, hanya syarat kernelnya)
+          if [ "$ENABLE_APATCH" = "true" ]; then
+            for CFG in CONFIG_KALLSYMS CONFIG_KALLSYMS_ALL; do
+              if grep -q "^# ${CFG} is not set" "$DCFG"; then
+                sed -i "s|^# ${CFG} is not set|${CFG}=y|" "$DCFG"
+              elif ! grep -q "^${CFG}=" "$DCFG"; then
+                echo "${CFG}=y" >> "$DCFG"
+              fi
+            done
+          fi
+
+          echo "--- isi akhir defconfig terkait ---"
+          grep -E "LOCALVERSION|KALLSYMS" "$DCFG"
+
+      - name: Build kernel
+        env:
+          DEFCONFIG: ${{ inputs.defconfig }}
+        run: |
+          cd "$HOME/kernel_src"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CC=clang
+
+          make O=out ${DEFCONFIG}
+          make -j"$(nproc)" O=out \
+            CC=clang \
+            CLANG_TRIPLE=$CLANG_TRIPLE \
+            CROSS_COMPILE=$CROSS_COMPILE \
+            CROSS_COMPILE_ARM32=$CROSS_COMPILE_ARM32 \
+            2>&1 | tee "$HOME/kernel_src/build.log"
+
+          ls -la out/arch/arm64/boot/
+
+      - name: Upload Image.gz + log build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.zip_name }}-Image
+          path: |
+            /home/runner/kernel_src/out/arch/arm64/boot/Image.gz
+            /home/runner/kernel_src/out/arch/arm64/boot/Image
+            /home/runner/kernel_src/build.log
+          retention-days: 14
+          if-no-files-found: error
