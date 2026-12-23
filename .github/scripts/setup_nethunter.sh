@@ -31,6 +31,10 @@ done
 rt=drivers/net/wireless/realtek
 grep -q 'rtw88/Kconfig' $rt/Kconfig || sed -i '/rtl8xxxu\/Kconfig/a source "drivers/net/wireless/realtek/rtw88/Kconfig"' $rt/Kconfig
 grep -q 'CONFIG_RTW88' $rt/Makefile || printf 'obj-$(CONFIG_RTW88)\t\t+= rtw88/\n' >> $rt/Makefile
+# rtl8812au and rtw88 are both built in and export two identical names (ld.lld: duplicate symbol).
+grep -rlwE 'rtw_regd_init|rtw_sec_write_cam' $rt/rtw88 \
+  | xargs -r sed -i -E 's/\brtw_regd_init\b/rtw88_regd_init/g; s/\brtw_sec_write_cam\b/rtw88_sec_write_cam/g'
+
 # Newer 4.19 trees define `fallthrough` as a macro, which breaks __attribute__((fallthrough))
 # in the rtl8812au driver (clang: undeclared identifier '__fallthrough__').
 grep -rlE '__attribute__ *\(\(fallthrough\)\)' drivers/net/wireless/realtek/rtl8812au \
