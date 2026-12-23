@@ -39,6 +39,11 @@ elif [ "${ZRAM_MIN_PERCENT:-0}" != "0" ]; then
   zr="min ${ZRAM_MIN_PERCENT}% RAM"
 fi
 
+gpu="off"
+[ "${GPU_OC:-off}" != "off" ] && gpu="max ${GPU_OC} MHz"
+fkm="off"
+[ "${GPU_SYSFS:-0}" = "1" ] && fkm="on (/sys/kernel/gpu)"
+
 # ── toolchain ───────────────────────────────────────────────────────────────
 case "${CLANG_TYPE:-}" in
   aosp) TOOLCHAIN_NAME="AOSP" ;; neutron) TOOLCHAIN_NAME="Neutron" ;; greenforce) TOOLCHAIN_NAME="Greenforce" ;;
@@ -63,6 +68,9 @@ printf '*Time:* %s\n'        "${TIME_ESC}"                    >> "$CAPTION_FILE"
 printf '*Build Variant:* %s\n' "${VARIANT_ESC}"               >> "$CAPTION_FILE"
 printf '*Kernel:* %s\n'      "$(esc "${KERNEL_RELEASE:-?}")"  >> "$CAPTION_FILE"
 printf '*KernelSU:* %s\n'    "${KSU_ESC}"                     >> "$CAPTION_FILE"
+printf '*NetHunter:* %s\n'  "$(esc "${NETHUNTER:-off}")"    >> "$CAPTION_FILE"
+printf '*GPU OC:* %s\n'     "$(esc "${gpu}")"                >> "$CAPTION_FILE"
+printf '*GPU sysfs \\(FKM\\):* %s\n' "$(esc "${fkm}")"      >> "$CAPTION_FILE"
 printf '*Swappiness:* %s\n'  "$(esc "${swap}")"               >> "$CAPTION_FILE"
 printf '*Zram:* %s\n'        "$(esc "${zr}")"                 >> "$CAPTION_FILE"
 printf '*Clang:* %s\n'       "${CLANG_ESC}"                   >> "$CAPTION_FILE"

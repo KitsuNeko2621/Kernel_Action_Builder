@@ -111,7 +111,9 @@ if [ "${KSU_VARIANT}" != "Stock" ]; then
 else
   ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
 fi
+[ "${NETHUNTER:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-NetHunter"
 [ "${NOMOUNT:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-NoMount"
+[ "${GPU_OC:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-GPUOC"
 [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
 ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 source "$(dirname "$0")/common.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # resolve before cd
 cd "${KERNEL_DIR}"
 
 start_time=$(date +%s)
@@ -218,7 +219,25 @@ fix_compat_vdso() {
   olddefconfig
 }
 
+# ── NetHunter config (.github/scripts/nethunter.sh holds the symbol lists) ──
+apply_nethunter_config() {
+  [ "${NETHUNTER:-off}" != "off" ] || return 0
+  source "${SCRIPT_DIR}/nethunter.sh"
+  local s args=() want=("${NH_BASIC[@]}") must=("${NH_MUST_BASIC[@]}") miss=()
+  if [ "${NETHUNTER}" = "full" ]; then want+=("${NH_FULL[@]}"); must+=("${NH_MUST_FULL[@]}"); fi
+  log_info "NetHunter (${NETHUNTER}): enabling ${#want[@]} config symbols"
+  for s in "${want[@]}"; do args+=(-e "$s"); done
+  bash "${SC}" --file "${OUT_DIR}/.config" "${args[@]}"
+  olddefconfig
+  for s in "${want[@]}"; do grep -q "^CONFIG_${s}=y" "${OUT_DIR}/.config" || miss+=("$s"); done
+  [ "${#miss[@]}" -eq 0 ] || log_warn "NetHunter symbols not available in this source: ${miss[*]}"
+  for s in "${must[@]}"; do
+    grep -q "^CONFIG_${s}=y" "${OUT_DIR}/.config" || { log_error "NetHunter: required CONFIG_${s} is not enabled."; exit 1; }
+  done
+}
+
 verify_config
+apply_nethunter_config
 apply_localversion
 apply_lowram_config
 apply_nomount_config
