@@ -30,13 +30,13 @@ on:
         default: 'vendor/RM6785.config'
       # ── NetHunter ─────────────────────────────────────────────────────────
       nethunter:
-        description: 'Kali NetHunter: off | basic (HID, USB serial/LAN, BT) | full (+ WiFi injection, USB WiFi, SDR, CAN)'
+        description: 'Kali NetHunter: off = disabled | basic = HID, USB serial/LAN, BT | full = basic + WiFi injection, SDR, CAN'
         required: true
         type: choice
         options:
-          - 'off'
-          - 'basic'
           - 'full'
+          - 'basic'
+          - 'off'
         default: 'full'
 
       # ── Root ──────────────────────────────────────────────────────────────
