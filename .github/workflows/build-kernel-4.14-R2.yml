@@ -87,15 +87,14 @@ on:
         type: boolean
         default: false
       rom_sched:
-        description: 'Scheduler like ROM (HZ 250, MTK perf observer/tracker, SCHED_HMP). HMP is experimental: may fail to build or bootloop'
+        description: 'Scheduler like ROM (MTK perf observer/tracker, SCHED_HMP). HMP is experimental: may fail to build or bootloop'
         required: true
         type: choice
         options:
-          - 'hz250+perf+hmp'
-          - 'hz250+perf'
-          - 'hz250'
+          - 'perf+hmp'
+          - 'perf'
           - 'off'
-        default: 'hz250+perf+hmp'
+        default: 'perf+hmp'
       swappiness_default:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
@@ -1189,20 +1188,34 @@ jobs:
             local cfg="${OUT_DIR}/.config" opt opts=()
             case "${ROM_SCHED:-off}" in
               off) return 0 ;;
-              hz250) ;;
-              hz250+perf) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER) ;;
-              hz250+perf+hmp) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER SCHED_HMP SCHED_HMP_PLUS) ;;
+              perf) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER) ;;
+              perf+hmp) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER SCHED_HMP SCHED_HMP_PLUS) ;;
               *) log_error "Unknown rom_sched: ${ROM_SCHED}"; exit 1 ;;
             esac
-            bash "${SC}" --file "${cfg}" -d HZ_100 -d HZ_300 -d HZ_1000 -e HZ_250
             for opt in "${opts[@]}"; do bash "${SC}" --file "${cfg}" -e "${opt}"; done
             olddefconfig
             # olddefconfig silently drops options with unmet dependencies: check each one
-            grep -q '^CONFIG_HZ=250$' "${cfg}" || { log_error "rom_sched: HZ is not 250."; exit 1; }
             for opt in "${opts[@]}"; do
               grep -q "^CONFIG_${opt}=y" "${cfg}" || { log_error "rom_sched: CONFIG_${opt} was dropped (unmet dependency)."; exit 1; }
             done
             log_success "rom_sched=${ROM_SCHED} applied."
+          }
+
+          # ── Tuning tetap: Full LTO, 300 Hz, BBR, Deadline ───────────────────────────
+          apply_perf_config() {
+            local cfg="${OUT_DIR}/.config" want
+            bash "${SC}" --file "${cfg}" \
+              -e LTO -e LTO_CLANG -d LTO_NONE -d THINLTO \
+              -d HZ_100 -d HZ_250 -d HZ_1000 -e HZ_300 \
+              -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_FQ \
+              -d DEFAULT_BIC -d DEFAULT_CUBIC -d DEFAULT_WESTWOOD -d DEFAULT_HTCP -d DEFAULT_RENO -e DEFAULT_BBR \
+              -e IOSCHED_DEADLINE -d DEFAULT_CFQ -d DEFAULT_NOOP -e DEFAULT_DEADLINE
+            olddefconfig
+            for want in 'CONFIG_LTO_CLANG=y' 'CONFIG_HZ=300' 'CONFIG_DEFAULT_TCP_CONG="bbr"' 'CONFIG_DEFAULT_IOSCHED="deadline"'; do
+              grep -qxF "${want}" "${cfg}" || { log_error "Tuning gagal: ${want} tidak ada di .config"; exit 1; }
+            done
+            if grep -q '^CONFIG_THINLTO=y' "${cfg}"; then log_error "ThinLTO masih aktif."; exit 1; fi
+            log_success "Full LTO, 300 Hz, BBR, Deadline aktif."
           }
 
           # ── NoMount ─────────────────────────────────────────────────────────────────
@@ -1258,6 +1271,7 @@ jobs:
           apply_localversion
           apply_lowram_config
           apply_rom_sched_config
+          apply_perf_config
           apply_nomount_config
           fix_compat_vdso
 
