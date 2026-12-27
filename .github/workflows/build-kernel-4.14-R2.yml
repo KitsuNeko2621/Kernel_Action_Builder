@@ -30,9 +30,23 @@ on:
         type: string
         default: ''
 
-      # ── BakaSU (latest main of github.com/Baka-SU/BakaSU) ─────────────────
-      enable_bakasu:
-        description: 'BakaSU + SUSFS (root), latest version. Untick for a kernel without root'
+      # ── Root: KernelSU fork + SUSFS ──────────────────────────────────────
+      enable_ksu:
+        description: 'KernelSU (root). Untick for a kernel without root'
+        required: true
+        type: boolean
+        default: true
+      ksu_variant:
+        description: 'KernelSU variant (latest). Install the matching manager app'
+        required: true
+        type: choice
+        options:
+          - 'BakaSU'
+          - 'SukiSU-Ultra'
+          - 'KernelSU-Next'
+        default: 'BakaSU'
+      enable_susfs:
+        description: 'SUSFS hiding features (ignored without KernelSU)'
         required: true
         type: boolean
         default: true
@@ -218,7 +232,9 @@ jobs:
       INPUT_KERNEL_BRANCH: ${{ inputs.kernel_branch }}
       INPUT_DEFCONFIG: 'RM6785_defconfig'
       INPUT_FRAGMENTS: ${{ inputs.config_fragments }}
-      INPUT_ENABLE_BAKASU: ${{ inputs.enable_bakasu }}
+      INPUT_ENABLE_KSU: ${{ inputs.enable_ksu }}
+      INPUT_KSU_VARIANT: ${{ inputs.ksu_variant }}
+      INPUT_ENABLE_SUSFS: ${{ inputs.enable_susfs }}
       INPUT_ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
       INPUT_NOMOUNT_REF: ${{ inputs.nomount_ref }}
       INPUT_STABLE_MODE: ${{ inputs.stable_mode }}
@@ -827,8 +843,12 @@ jobs:
           if [ ! -L drivers/kernelsu ] || [ -f drivers/kernelsu/Kconfig ]; then
             log_info "KernelSU: nothing to fetch."; exit 0
           fi
-          repo="${INPUT_KSU_REPO:-https://github.com/Baka-SU/BakaSU.git}"
-          ref="${INPUT_KSU_REF:-main}"
+          case "${INPUT_KSU_VARIANT:-BakaSU}" in
+            BakaSU)   repo="https://github.com/Baka-SU/BakaSU.git"; ref="main" ;;
+            SukiSU-Ultra) repo="https://github.com/SukiSU-Ultra/SukiSU-Ultra.git"; ref="builtin-new" ;;
+            KernelSU-Next) repo="https://github.com/pershoot/KernelSU-Next.git"; ref="dev-susfs" ;;
+            *) log_error "Unknown KernelSU variant: ${INPUT_KSU_VARIANT}"; exit 1 ;;
+          esac
 
           # full clone: the KernelSU version code is computed from the commit count
           rm -rf KernelSU
@@ -1110,17 +1130,24 @@ jobs:
             olddefconfig
           }
 
-          # unticked: the driver is still fetched (Kconfig needs it) but the option is switched off
-          if [ "${INPUT_ENABLE_BAKASU:-true}" != "true" ]; then
-            log_info "BakaSU disabled: CONFIG_KSU off (SUSFS goes with it)."
+          # The source's root hooks only exist inside CONFIG_KSU_SUSFS blocks: with root on, that
+          # hook option must stay on; "SUSFS off" switches off the hiding features instead.
+          if [ "${INPUT_ENABLE_KSU:-true}" != "true" ]; then
+            log_info "KernelSU disabled: CONFIG_KSU off (SUSFS goes with it)."
             bash "${SC}" --file "${OUT_DIR}/.config" -d KSU
             make "${MAKE_ARGS[@]}" olddefconfig >> "${BUILD_LOG}" 2>&1
-          fi
-
-          # a KernelSU fork without SUSFS support drops the option silently
-          if [ "${INPUT_ENABLE_BAKASU:-true}" = "true" ] && grep -qs '^CONFIG_KSU_SUSFS=y' "arch/${ARCH}/configs/${DEFCONFIG_LIST[0]}" && \
-             ! grep -q '^CONFIG_KSU_SUSFS=y' "${OUT_DIR}/.config"; then
-            log_error "CONFIG_KSU_SUSFS was dropped: this KernelSU repo/ref does not support SUSFS."; exit 1
+          else
+            if [ "${INPUT_ENABLE_SUSFS:-true}" != "true" ]; then
+              log_info "SUSFS features disabled (the SUSFS inline hook stays, root needs it)."
+              for opt in $(grep -oE '^CONFIG_KSU_SUSFS_[A-Z0-9_]+' "${OUT_DIR}/.config"); do
+                bash "${SC}" --file "${OUT_DIR}/.config" -d "${opt#CONFIG_}"
+              done
+              make "${MAKE_ARGS[@]}" olddefconfig >> "${BUILD_LOG}" 2>&1
+            fi
+            # a KernelSU fork without SUSFS support drops the hook silently: no root
+            if ! grep -q '^CONFIG_KSU_SUSFS=y' "${OUT_DIR}/.config"; then
+              log_error "CONFIG_KSU_SUSFS was dropped: this KernelSU variant cannot hook this source."; exit 1
+            fi
           fi
 
           verify_config
@@ -1284,6 +1311,12 @@ jobs:
 
           ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
           [ "${NOMOUNT:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-NoMount"
+          if [ "${INPUT_ENABLE_KSU:-true}" = "true" ]; then
+            ZIP_NAME="${ZIP_NAME}-${INPUT_KSU_VARIANT:-BakaSU}"
+            [ "${INPUT_ENABLE_SUSFS:-true}" = "true" ] && ZIP_NAME="${ZIP_NAME}-SUSFS"
+          else
+            ZIP_NAME="${ZIP_NAME}-NoRoot"
+          fi
           [ "${GPU_ALWAYS_ON:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-GPUAlwaysOn"
           [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
           ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
