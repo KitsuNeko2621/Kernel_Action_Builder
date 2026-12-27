@@ -59,7 +59,7 @@ on:
         description: 'RAM tuning for zram + gaming (page-cluster 0, watermark_scale_factor 30)'
         required: true
         type: boolean
-        default: true
+        default: false
       gpu_always_on:
         description: 'GPU always on (Mali power policy always_on): less wake-up lag, uses more battery and runs warmer'
         required: true
@@ -69,12 +69,12 @@ on:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
         type: string
-        default: '150'
+        default: 'off'
       swappiness_lock:
         description: 'Lock swappiness (/proc/sys/vm/swappiness becomes 0444, root cgroup writes ignored). Ignored when swappiness is off'
         required: true
         type: boolean
-        default: true
+        default: false
       lowram_mode:
         description: 'Low-RAM mode + default zram compressor (off = disable low-RAM mode)'
         required: true
@@ -85,12 +85,12 @@ on:
           - 'lz4hc'
           - 'lzo-rle'
           - 'off'
-        default: 'lz4'
+        default: 'off'
       zram_size_percent:
         description: 'MINIMUM zram size, % of RAM (0 = unchanged, 100 = RAM size, max 200)'
         required: true
         type: string
-        default: '100'
+        default: '0'
       aggressive_debug_off:
         description: 'Low-RAM mode also disables SCHEDSTATS & KPROBES (a bit lighter, more bootloop risk). Default OFF'
         required: true
