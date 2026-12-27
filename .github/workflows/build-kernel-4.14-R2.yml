@@ -170,7 +170,7 @@ permissions:
 env:
   KSU_EXPECTED_SIZE: "0x2cc"
   KSU_EXPECTED_HASH: "6132d80e995cbe5abea0e04857c5ad76fb5965c35204b04e4123652662b8e279"
-  VERSION_SUFFIX: "-hihu"
+  VERSION_SUFFIX: "-spoofed"
 
 jobs:
   # ── Toolchain tag listing (runs instead of the build when list_tags is on) ─
@@ -1720,9 +1720,7 @@ jobs:
       matrix:
         include:
           - channel: main
-            pkg: com.test.kranul
     env:
-      NEW_PKG: ${{ matrix.pkg }}
       CHANNEL: ${{ matrix.channel }}
     steps:
       - name: Cari build terbaru
@@ -1759,6 +1757,13 @@ jobs:
           APK=$(find upstream -name '*arm64-v8a*.apk' ! -name '*wear*' | head -n1)
           test -n "$APK" || { ls -R upstream; exit 1; }
           cp "$APK" upstream.apk
+
+      - name: Acak package name
+        if: env.NEW == '1'
+        run: |
+          NEW_PKG=$(python3 -c 'import secrets,string; w=lambda: "".join(secrets.choice(string.ascii_lowercase) for _ in range(7)); print(f"com.{w()}.{w()}")')
+          echo "NEW_PKG=$NEW_PKG" >> "$GITHUB_ENV"
+          echo "Package: $NEW_PKG"
 
       - name: Patch dan sign
         if: env.NEW == '1'
