@@ -113,12 +113,12 @@ on:
           - 'Greenforce'
           - 'WeebX'
           - 'ZyC'
-        default: 'AOSP'
+        default: 'Greenforce'
       clang_version:
         description: 'Greenforce: latest | major (e.g. 19) | release tag. ZyC: latest | 10-16 | tag. WeebX: latest | 16-19 | tag. AOSP/Neutron: ignored. Use the tag shown in Telegram to repeat a build exactly'
         required: false
         type: string
-        default: 'latest'
+        default: '17'
       list_tags:
         description: 'Only list the tags/branches of the selected toolchain (no build). Read the log, then re-run with clang_version set'
         required: false
@@ -203,8 +203,6 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       CLANG_REPO: "https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r596125.git"
-      ANYKERNEL_REPO: "https://github.com/elohim-etz/AnyKernel3.git"
-      ANYKERNEL_BRANCH: "master"
       CLANG_TOOLCHAIN: ${{ inputs.clang_toolchain }}
 
       # ── Build tweakables (edit here, not exposed as inputs) ──────────────
@@ -1222,8 +1220,11 @@ jobs:
 
           # boot shell variables
           BLOCK=/dev/block/by-name/boot;
+          block=/dev/block/by-name/boot;
           IS_SLOT_DEVICE=0;
+          is_slot_device=0;
           RAMDISK_COMPRESSION=auto;
+          ramdisk_compression=auto;
           PATCH_VBMETA_FLAG=auto;
 
           # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
@@ -1507,8 +1508,19 @@ jobs:
         run: bash .ci-scripts/setup_toolchain.sh
 
       # ── AnyKernel3 ─────────────────────────
-      - name: Clone AnyKernel3
-        run: git clone --depth=1 "$ANYKERNEL_REPO" -b "$ANYKERNEL_BRANCH" AnyKernel
+      # AnyKernel3 template from this workflow's own repo: anykernel/Bolt-AnyKernel3.zip
+      - name: Checkout AnyKernel3 template
+        uses: actions/checkout@v4
+        with:
+          path: workflow-repo
+          sparse-checkout: anykernel
+
+      - name: Unpack AnyKernel3
+        run: |
+          zip_file=workflow-repo/anykernel/Bolt-AnyKernel3.zip
+          [ -f "$zip_file" ] || { echo "::error::anykernel/Bolt-AnyKernel3.zip not found in this repo."; exit 1; }
+          rm -rf AnyKernel && unzip -q "$zip_file" -d AnyKernel
+          [ -f AnyKernel/tools/ak3-core.sh ] || { echo "::error::Zip is not an AnyKernel3 template (tools/ak3-core.sh missing at its root)."; exit 1; }
 
       # ── Source patches (swappiness, VM tuning, zram) ─────────────────
       - name: Patch Kernel Source
