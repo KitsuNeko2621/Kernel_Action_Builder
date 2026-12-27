@@ -161,7 +161,7 @@ on:
         description: 'Kernel ZIP name prefix'
         required: false
         type: string
-        default: 'Yuri'
+        default: 'Neko'
       custom_note:
         description: 'Custom build note (optional, included in Telegram)'
         required: false
@@ -1412,20 +1412,9 @@ jobs:
           fi
 
           cd AnyKernel
-          TIMESTAMP=$(date +"%Y%m%d-%H%M")
+          TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
 
-          ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
-          [ "${NOMOUNT:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-NoMount"
-          if [ "${INPUT_ENABLE_KSU:-true}" = "true" ]; then
-            ZIP_NAME="${ZIP_NAME}-${INPUT_KSU_VARIANT:-BakaSU}"
-            [ "${INPUT_ENABLE_SUSFS:-true}" = "true" ] && ZIP_NAME="${ZIP_NAME}-SUSFS"
-          else
-            ZIP_NAME="${ZIP_NAME}-NoRoot"
-          fi
-          [ "${GPU_ALWAYS_ON:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-GPUAlwaysOn"
-          [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
-          [ "${ROM_SCHED:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-${ROM_SCHED//+/-}"
-          ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
+          ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-${TIMESTAMP}"
 
           zip -r9 "${ZIP_NAME}.zip" . -x '*.git*' 'README.md' '*placeholder' > /dev/null 2>&1
 
@@ -1456,11 +1445,16 @@ jobs:
           RUN_URL_ESC=$(esc_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
 
           # ── build variant (+ NoMount / Stable) ──────────────────────────────────────
-          VARIANT="Normal"
+          if [ "${INPUT_ENABLE_KSU:-true}" = "true" ]; then
+            VARIANT="${INPUT_KSU_VARIANT:-BakaSU}"
+            [ "${INPUT_ENABLE_SUSFS:-true}" = "true" ] && VARIANT="${VARIANT} + SUSFS"
+          else
+            VARIANT="NoRoot"
+          fi
           if [ "${STABLE:-0}" = "1" ]; then
             VARIANT="${VARIANT} (Stable)"
           elif [ "${NOMOUNT:-0}" = "1" ]; then
-            VARIANT="${VARIANT} + NoMount (${NOMOUNT_REF} @ ${NOMOUNT_COMMIT:--})"
+            VARIANT="${VARIANT} + NoMount"
           fi
           VARIANT_ESC=$(esc "${VARIANT}")
 
@@ -1496,23 +1490,10 @@ jobs:
 
           CAPTION_FILE=$(mktemp)
 
-          printf '✅ *Build Successful* ✅\n\n'                          >> "$CAPTION_FILE"
-          printf '%s\n\n'              "${ZIP_ESC}"                     >> "$CAPTION_FILE"
-          printf '*Branch:* %s\n'      "${BRANCH_ESC}"                  >> "$CAPTION_FILE"
-          printf '*Commit:* [%s](%s)\n' "${COMMIT_MSG_ESC}" "${COMMIT_URL_ESC}" >> "$CAPTION_FILE"
-          printf '*Time:* %s\n'        "${TIME_ESC}"                    >> "$CAPTION_FILE"
-          printf '*Build Variant:* %s\n' "${VARIANT_ESC}"               >> "$CAPTION_FILE"
-          printf '*Kernel:* %s\n'      "$(esc "${KERNEL_RELEASE:-?}")"  >> "$CAPTION_FILE"
-          printf '*GPU:* %s\n'     "$(esc "${gpu}")"                >> "$CAPTION_FILE"
-          printf '*Swappiness:* %s\n'  "$(esc "${swap}")"               >> "$CAPTION_FILE"
-          printf '*Zram:* %s\n'        "$(esc "${zr}")"                 >> "$CAPTION_FILE"
-          printf '*Clang:* %s\n'       "${CLANG_ESC}"                   >> "$CAPTION_FILE"
-
-          if [ -n "${CUSTOM_NOTE}" ]; then
-            printf '\n*Note:* %s\n' "$(esc "${CUSTOM_NOTE}")"           >> "$CAPTION_FILE"
-          fi
-
-          printf '\n[View Run](%s)\n' "${RUN_URL_ESC}"                  >> "$CAPTION_FILE"
+          printf '*Branch:* %s\n'        "${BRANCH_ESC}"  >> "$CAPTION_FILE"
+          printf '*Time:* %s\n'          "${TIME_ESC}"    >> "$CAPTION_FILE"
+          printf '*Build Variant:* %s\n' "${VARIANT_ESC}" >> "$CAPTION_FILE"
+          printf '*Clang:* %s\n'         "${CLANG_ESC}"   >> "$CAPTION_FILE"
 
           resp="$(curl -sS --max-time 300 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
             -F chat_id="${TELEGRAM_CHAT_ID}" \
@@ -1542,7 +1523,12 @@ jobs:
           RUN_URL_ESC=$(esc_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
 
           # The failure may have happened before the options were resolved: fall back to raw inputs
-          VARIANT_TAG="Normal"
+          if [ "${INPUT_ENABLE_KSU:-true}" = "true" ]; then
+            VARIANT_TAG="${INPUT_KSU_VARIANT:-BakaSU}"
+            [ "${INPUT_ENABLE_SUSFS:-true}" = "true" ] && VARIANT_TAG="${VARIANT_TAG} + SUSFS"
+          else
+            VARIANT_TAG="NoRoot"
+          fi
 
           if [ "${INPUT_STABLE_MODE:-false}" = "true" ]; then
             VARIANT_TAG="${VARIANT_TAG} (Stable)"
