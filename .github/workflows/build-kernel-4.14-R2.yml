@@ -1837,7 +1837,6 @@ jobs:
         run: |
           test -n "$BOT" && test -n "$CHAT" || { echo "::error::Secret Telegram belum diisi"; exit 1; }
           RESP=$(curl -sS -F chat_id="$CHAT" -F document=@"$APK" \
-            -F caption="BakaSU Manager $CHANNEL (branch $BRANCH) - $NEW_PKG" \
             "https://api.telegram.org/bot${BOT}/sendDocument")
           echo "$RESP" | grep -q '"ok":true' || { echo "::error::Telegram menolak: $RESP"; exit 1; }
           echo sent > sent.txt
