@@ -667,6 +667,24 @@ jobs:
             [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "map_files fix failed, stopping the build."; exit 1; }
           }
 
+          # ── fix: WARNING in flush_work when a dm queue is removed (apexd at boot) ──
+          # blk_alloc_queue_node() leaves timeout_work with a NULL function; give it a no-op.
+          # Request-based queues install the real handler afterwards.
+          patch_blk_timeout_work() {
+            local f="${KERNEL_DIR}/block/blk-core.c"
+            if grep -q 'neko_noop_timeout' "$f"; then return 0; fi
+            if ! grep -q 'INIT_WORK(&q->timeout_work, NULL);' "$f"; then
+              log_info "blk timeout_work: nothing to fix."; return 0
+            fi
+            sed -i \
+              -e '/^struct request_queue \*blk_alloc_queue_node(/i static void neko_noop_timeout(struct work_struct *work) { }\n' \
+              -e 's/INIT_WORK(&q->timeout_work, NULL);/INIT_WORK(\&q->timeout_work, neko_noop_timeout);/' "$f"
+            grep -q '^static void neko_noop_timeout' "$f" \
+              && grep -q 'timeout_work, neko_noop_timeout);' "$f" \
+              || { log_error "blk timeout_work fix failed."; exit 1; }
+            log_success "block/blk-core.c: timeout_work has a valid function."
+          }
+
           # ── GPU always on: switch the Mali power policy AFTER boot ─────────────────
           # Forcing always_on inside kbase_pm_policy_init() (too early) bootloops, so the driver keeps its
           # default policy and a delayed work switches it later, the same way the sysfs power_policy write does.
@@ -863,6 +881,7 @@ jobs:
           }
 
           patch_susfs_map_files
+          patch_blk_timeout_work
           patch_gpu_always_on
           patch_swappiness
           patch_vm_tuning
@@ -977,7 +996,7 @@ jobs:
 
           export PATH="${CLANG_PATH}:${PATH}"
           export ARCH="${ARCH:-arm64}"
-          export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-KitsuNeko}"
+          export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-elohim-etz}"
           export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-GitHub-Actions}"
 
           # Always extract the error lines, even when the build dies half-way
