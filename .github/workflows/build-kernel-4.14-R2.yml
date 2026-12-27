@@ -75,7 +75,7 @@ on:
         type: boolean
         default: false
       gpu_always_on:
-        description: 'GPU always on (Mali power policy always_on): less wake-up lag, uses more battery and runs warmer'
+        description: 'GPU always on (Mali always_on, applied 90s after boot): less wake-up lag, uses more battery and runs warmer'
         required: true
         type: boolean
         default: false
@@ -667,17 +667,54 @@ jobs:
             [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "map_files fix failed, stopping the build."; exit 1; }
           }
 
-          # ── GPU always on: make "always_on" the default Mali power policy ──────────
+          # ── GPU always on: switch the Mali power policy AFTER boot ─────────────────
+          # Forcing always_on inside kbase_pm_policy_init() (too early) bootloops, so the driver keeps its
+          # default policy and a delayed work switches it later, the same way the sysfs power_policy write does.
           patch_gpu_always_on() {
             [ "${GPU_ALWAYS_ON:-0}" = "1" ] || return 0
-            local f n=0
-            for f in "${KERNEL_DIR}"/drivers/misc/mediatek/gpu/gpu_mali/mali_bifrost/mali-*/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c; do
-              grep -q 'pm_current_policy = all_policy_list\[0\];' "$f" || continue
-              sed -i 's/pm_current_policy = all_policy_list\[0\];/pm_current_policy = \&kbase_pm_always_on_policy_ops;/' "$f"
-              n=$((n+1))
-            done
-            [ "$n" -gt 0 ] || { log_error "GPU always on: Mali power policy not found."; exit 1; }
-            log_success "GPU always on: default power policy set to always_on (${n} driver version(s))."
+            python3 - "${KERNEL_DIR}" "${GPU_AON_DELAY_SEC:-90}" <<'PY' 2>&1 | tee -a "${BUILD_LOG}"
+          import glob, sys
+          root, delay = sys.argv[1], int(sys.argv[2])
+          pattern = root + "/drivers/misc/mediatek/gpu/gpu_mali/mali_bifrost/mali-*/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c"
+          work = """static struct kbase_device *neko_aon_kbdev;
+
+          static void neko_aon_fn(struct work_struct *work)
+          {
+          \tkbase_pm_set_policy(neko_aon_kbdev, &kbase_pm_always_on_policy_ops);
+          \tpr_info("neko: Mali power policy set to always_on\\n");
+          }
+          static DECLARE_DELAYED_WORK(neko_aon_work, neko_aon_fn);
+
+          """
+          queue = ("\tneko_aon_kbdev = kbdev;\n"
+                   "\t/* freezable: never runs in the middle of a suspend */\n"
+                   "\tqueue_delayed_work(system_freezable_wq, &neko_aon_work, %d * HZ);\n" % delay)
+          done = 0
+          for path in glob.glob(pattern):
+              src = open(path).read()
+              if "neko_aon_work" in src:
+                  done += 1
+                  continue
+              init = src.find("kbase_pm_policy_init(struct kbase_device *kbdev)")
+              term = src.find("kbase_pm_policy_term(struct kbase_device *kbdev)")
+              call = "pm_current_policy->init(kbdev);\n"
+              pos = src.find(call, init)
+              if init < 0 or term < 0 or pos < 0 or pos > term:
+                  continue
+              pos += len(call)
+              src = src[:pos] + queue + src[pos:]
+              # cancel first in term: a failed/deferred probe frees kbdev
+              term = src.find("{\n", src.find("kbase_pm_policy_term(struct kbase_device *kbdev)")) + 2
+              src = src[:term] + "\tcancel_delayed_work_sync(&neko_aon_work);\n" + src[term:]
+              start = src.rfind("\n", 0, src.find("kbase_pm_policy_init(struct kbase_device *kbdev)")) + 1
+              src = src[:start] + work + src[start:]
+              open(path, "w").write(src)
+              done += 1
+              print("[PATCH] " + path[len(root) + 1:])
+          sys.exit(0 if done else 1)
+          PY
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "GPU always on: Mali power policy code not found."; exit 1; }
+            log_success "GPU always on: policy switches to always_on ${GPU_AON_DELAY_SEC:-90}s after driver init."
           }
 
           # ── swappiness (max 100 -> 200, default value, optional lock) ──────────────
@@ -940,7 +977,7 @@ jobs:
 
           export PATH="${CLANG_PATH}:${PATH}"
           export ARCH="${ARCH:-arm64}"
-          export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-KitsuNeko}"
+          export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-elohim-etz}"
           export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-GitHub-Actions}"
 
           # Always extract the error lines, even when the build dies half-way
