@@ -114,7 +114,7 @@ on:
         description: 'Kernel version name for uname -r, no spaces (empty = keep the kernel own string)'
         required: false
         type: string
-        default: '-NekoKernel'
+        default: 'Neko-Kernel'
 
       # ── Toolchain ─────────────────────────────────────────────────────────
       clang_toolchain:
