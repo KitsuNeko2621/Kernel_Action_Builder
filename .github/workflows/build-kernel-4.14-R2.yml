@@ -7,9 +7,14 @@ name: Build Kernel 4.14 (AIO)
 
 on:
   schedule:
-    - cron: '0 0 * * *'   # cek manager baru tiap hari 07.00 WIB (kernel tidak di-build)
+    - cron: '17 * * * *'   # cek manager baru tiap jam (kernel tidak di-build)
   workflow_dispatch:
     inputs:
+      force_manager:
+        description: 'Patch dan kirim ulang manager walaupun tidak ada update'
+        required: false
+        type: boolean
+        default: false
       # ── Kernel source ─────────────────────────────────────────────────────
       kernel_repo:
         description: 'Kernel Repository URL'
@@ -1741,10 +1746,9 @@ jobs:
         with:
           path: sent.txt
           key: manager-sent-${{ matrix.channel }}-${{ steps.find.outputs.id }}
-          lookup-only: true
 
       - name: Tandai apakah perlu diproses
-        if: steps.find.outputs.id != '' && (steps.sent.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch')
+        if: steps.find.outputs.id != '' && (steps.sent.outputs.cache-hit != 'true' || format('{0}', inputs.force_manager) == 'true')
         run: echo "NEW=1" >> "$GITHUB_ENV"
 
       - name: Download manager
@@ -1823,14 +1827,6 @@ jobs:
           "$BT/apksigner" verify --print-certs "$OUT" | grep -q "$KSU_EXPECTED_HASH" \
             || { echo "::error::Signature APK tidak cocok dengan KSU_EXPECTED_HASH"; exit 1; }
           echo "APK=$OUT" >> "$GITHUB_ENV"
-
-      - name: Upload artifact manager
-        if: env.NEW == '1'
-        uses: actions/upload-artifact@v4
-        with:
-          name: manager-${{ matrix.channel }}-${{ github.run_number }}
-          path: ${{ env.APK }}
-          retention-days: 14
 
       - name: Kirim ke Telegram
         if: env.NEW == '1'
