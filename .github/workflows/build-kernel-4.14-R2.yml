@@ -1737,6 +1737,14 @@ jobs:
         if: steps.find.outputs.id != '' && (steps.sent.outputs.cache-hit != 'true' || format('{0}', inputs.force_manager) == 'true')
         run: echo "NEW=1" >> "$GITHUB_ENV"
 
+      - name: Ambil ikon NekoSU
+        if: env.NEW == '1'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/nekosu_icon.png
+          sparse-checkout-cone-mode: false
+          path: assets
+
       - name: Download manager
         if: env.NEW == '1'
         env:
@@ -1801,11 +1809,45 @@ jobs:
           with open("version.txt", "w") as v: v.write(ver + suf + "_" + code)
           PY
           python3 patch.py
+          cat > brand.py <<'PY'
+          import os, re, glob, shutil
+          name = "NekoSU"
+          def rd(p): return open(p, encoding="utf-8").read()
+          def wr(p, t): open(p, "w", encoding="utf-8").write(t)
+
+          # teks "BakaSU" di resource string
+          for f in glob.glob("src/res/values*/strings.xml"):
+              t = rd(f)
+              wr(f, re.sub(r">([^<]*)<", lambda m: ">" + m.group(1).replace("BakaSU", name) + "<", t))
+
+          # nama app (launcher) dan ikon di manifest
+          man = rd("src/AndroidManifest.xml")
+          app = re.search(r"<application\b[^>]*>", man).group(0)
+          label = re.search(r'android:label="([^"]*)"', app).group(1)
+          man = man.replace('android:label="%s"' % label, 'android:label="%s"' % name)
+          man, n = re.subn(r'android:(icon|roundIcon)="[^"]*"', r'android:\1="@mipmap/nekosu"', man)
+          assert n, "atribut ikon tidak ditemukan"
+          wr("src/AndroidManifest.xml", man)
+
+          icon = "assets/.github/nekosu_icon.png"
+          for d in ("mipmap-xxxhdpi", "mipmap-anydpi-v26"):
+              os.makedirs("src/res/" + d, exist_ok=True)
+          shutil.copy(icon, "src/res/mipmap-xxxhdpi/nekosu.png")
+          shutil.copy(icon, "src/res/mipmap-xxxhdpi/nekosu_fg.png")
+          wr("src/res/mipmap-anydpi-v26/nekosu.xml",
+             '<?xml version="1.0" encoding="utf-8"?>\n'
+             '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+             '  <background android:drawable="@android:color/white"/>\n'
+             '  <foreground android:drawable="@mipmap/nekosu_fg"/>\n'
+             '</adaptive-icon>\n')
+          print("branding:", name, "ikon diganti:", n)
+          PY
+          python3 brand.py
           java -jar apktool.jar b src -o unsigned.apk
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
           "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
           echo "$KS_B64" | base64 -d > ks.jks
-          OUT="BakaSU_$(cat version.txt).apk"
+          OUT="NekoSU_$(cat version.txt).apk"
           "$BT/apksigner" sign --ks ks.jks --ks-pass env:KS_PASS \
             --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false \
             --out "$OUT" aligned.apk
