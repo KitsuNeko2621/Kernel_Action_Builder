@@ -1815,7 +1815,7 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
           "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
           echo "$KS_B64" | base64 -d > ks.jks
-          OUT="BakaSU_$(cat version.txt)_${NEW_PKG}.apk"
+          OUT="BakaSU_$(cat version.txt).apk"
           "$BT/apksigner" sign --ks ks.jks --ks-pass env:KS_PASS \
             --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false \
             --out "$OUT" aligned.apk
