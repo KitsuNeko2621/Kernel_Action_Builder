@@ -79,6 +79,16 @@ on:
         required: true
         type: boolean
         default: false
+      rom_sched:
+        description: 'Scheduler like ROM (HZ 250, MTK perf observer/tracker, SCHED_HMP). HMP is experimental: may fail to build or bootloop'
+        required: true
+        type: choice
+        options:
+          - 'hz250+perf+hmp'
+          - 'hz250+perf'
+          - 'hz250'
+          - 'off'
+        default: 'hz250+perf+hmp'
       swappiness_default:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
@@ -239,6 +249,7 @@ jobs:
       INPUT_NOMOUNT_REF: ${{ inputs.nomount_ref }}
       INPUT_STABLE_MODE: ${{ inputs.stable_mode }}
       INPUT_VM_TUNE: ${{ inputs.vm_tune }}
+      INPUT_ROM_SCHED: ${{ inputs.rom_sched }}
       INPUT_GPU_ALWAYS_ON: ${{ inputs.gpu_always_on }}
       INPUT_SWAPPINESS_DEFAULT: ${{ inputs.swappiness_default }}
       INPUT_SWAPPINESS_LOCK: ${{ inputs.swappiness_lock }}
@@ -305,6 +316,8 @@ jobs:
           [ -n "${ZRAM_MIN_PERCENT}" ] || ZRAM_MIN_PERCENT=0   # empty = unchanged
           LOCALVERSION_SUFFIX=$(trim "${INPUT_LOCALVERSION:-}")
 
+          ROM_SCHED=$(trim "${INPUT_ROM_SCHED:-off}")
+
           # ── swappiness: "off" disables the patch ───────────────────────────────────
           if [ "${SWAPPINESS_DEFAULT}" = "off" ] || [ -z "${SWAPPINESS_DEFAULT}" ]; then
             SWAPPINESS_PATCH=0; SWAPPINESS_DEFAULT=100
@@ -330,7 +343,7 @@ jobs:
 
           # ── stable mode overrides everything above ─────────────────────────────────
           if [ "${STABLE}" = "1" ]; then
-            NOMOUNT=0; VM_TUNE=0; GPU_ALWAYS_ON=0
+            NOMOUNT=0; VM_TUNE=0; GPU_ALWAYS_ON=0; ROM_SCHED=off
             SWAPPINESS_PATCH=0; LOWRAM=0; ZRAM_MIN_PERCENT=0
             log_info "stable_mode ON: NoMount, low-RAM, swappiness and VM/zram patches are disabled."
           fi
@@ -345,6 +358,7 @@ jobs:
             echo "NOMOUNT=${NOMOUNT}"
             echo "NOMOUNT_REF=${INPUT_NOMOUNT_REF:-dev}"
             echo "VM_TUNE=${VM_TUNE}"
+            echo "ROM_SCHED=${ROM_SCHED}"
             echo "GPU_ALWAYS_ON=${GPU_ALWAYS_ON}"
             echo "SWAPPINESS_PATCH=${SWAPPINESS_PATCH}"
             echo "SWAPPINESS_DEFAULT=${SWAPPINESS_DEFAULT}"
@@ -1157,6 +1171,27 @@ jobs:
             fi
           }
 
+          # ── scheduler options like the ROM kernel (only out/.config is changed) ──────
+          apply_rom_sched_config() {
+            local cfg="${OUT_DIR}/.config" opt opts=()
+            case "${ROM_SCHED:-off}" in
+              off) return 0 ;;
+              hz250) ;;
+              hz250+perf) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER) ;;
+              hz250+perf+hmp) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER SCHED_HMP SCHED_HMP_PLUS) ;;
+              *) log_error "Unknown rom_sched: ${ROM_SCHED}"; exit 1 ;;
+            esac
+            bash "${SC}" --file "${cfg}" -d HZ_100 -d HZ_300 -d HZ_1000 -e HZ_250
+            for opt in "${opts[@]}"; do bash "${SC}" --file "${cfg}" -e "${opt}"; done
+            olddefconfig
+            # olddefconfig silently drops options with unmet dependencies: check each one
+            grep -q '^CONFIG_HZ=250$' "${cfg}" || { log_error "rom_sched: HZ is not 250."; exit 1; }
+            for opt in "${opts[@]}"; do
+              grep -q "^CONFIG_${opt}=y" "${cfg}" || { log_error "rom_sched: CONFIG_${opt} was dropped (unmet dependency)."; exit 1; }
+            done
+            log_success "rom_sched=${ROM_SCHED} applied."
+          }
+
           # ── NoMount ─────────────────────────────────────────────────────────────────
           apply_nomount_config() {
             [ -e "${KERNEL_DIR}/fs/nomount" ] || return 0
@@ -1209,6 +1244,7 @@ jobs:
           verify_config
           apply_localversion
           apply_lowram_config
+          apply_rom_sched_config
           apply_nomount_config
           fix_compat_vdso
 
@@ -1375,6 +1411,7 @@ jobs:
           fi
           [ "${GPU_ALWAYS_ON:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-GPUAlwaysOn"
           [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
+          [ "${ROM_SCHED:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-${ROM_SCHED//+/-}"
           ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
 
           zip -r9 "${ZIP_NAME}.zip" . -x '*.git*' 'README.md' '*placeholder' > /dev/null 2>&1
