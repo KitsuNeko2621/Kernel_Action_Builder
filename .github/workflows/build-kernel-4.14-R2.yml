@@ -1541,19 +1541,12 @@ jobs:
         run: bash .ci-scripts/setup_toolchain.sh
 
       # ── AnyKernel3 ─────────────────────────
-      # AnyKernel3 template from this workflow's own repo: anykernel/Bolt-AnyKernel3.zip
-      - name: Checkout AnyKernel3 template
-        uses: actions/checkout@v4
-        with:
-          path: workflow-repo
-          sparse-checkout: anykernel
-
-      - name: Unpack AnyKernel3
+      # Same AnyKernel3 tools as the Bolt-Kernel zip: elohim-etz/AnyKernel3 at its June 2023 commit
+      - name: Clone AnyKernel3
         run: |
-          zip_file=workflow-repo/anykernel/Bolt-AnyKernel3.zip
-          [ -f "$zip_file" ] || { echo "::error::anykernel/Bolt-AnyKernel3.zip not found in this repo."; exit 1; }
-          rm -rf AnyKernel && unzip -q "$zip_file" -d AnyKernel
-          [ -f AnyKernel/tools/ak3-core.sh ] || { echo "::error::Zip is not an AnyKernel3 template (tools/ak3-core.sh missing at its root)."; exit 1; }
+          rm -rf AnyKernel
+          git clone -q https://github.com/elohim-etz/AnyKernel3.git AnyKernel
+          git -C AnyKernel checkout -q c91542d29f838a83f6f8e06c2651616155a20547
 
       # ── Source patches (swappiness, VM tuning, zram) ─────────────────
       - name: Patch Kernel Source
