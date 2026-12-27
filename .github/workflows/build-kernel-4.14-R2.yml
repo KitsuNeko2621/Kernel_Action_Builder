@@ -1,8 +1,6 @@
 name: Build Kernel 4.14 (AIO)
 
-# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 23.
-# gpu_oc raises the GPU max OPP (see patch_gpu_oc in patch_kernel.sh).
-# gpu_sysfs adds /sys/kernel/gpu/* so Franco Kernel Manager shows the GPU page (see patch_gpu_sysfs).
+# NOTE: GitHub allows at most 25 workflow_dispatch inputs; this workflow uses 21.
 # Features merged in from the "experiment" workflow (NoMount, swappiness, zram,
 # low-RAM mode, VM tuning, localversion, stable mode, extra toolchains, list_tags) live in
 # scripts that this file writes to .ci-scripts/ at the start of the run, so it works as a single file.
@@ -15,12 +13,12 @@ on:
         description: 'Kernel Repository URL'
         required: true
         type: string
-        default: 'https://github.com/KitsuNeko2621/android_kernel_realme_mt6785-4.14-susfs.git'
+        default: 'https://github.com/KitsuNeko2621/android_kernel_realme_mt6785-4.14.git'
       kernel_branch:
         description: 'Kernel Branch (empty = repository default branch)'
         required: false
         type: string
-        default: 'susfs'
+        default: '4.14'
       config_fragments:
         description: 'Config fragments, space-separated (empty = none)'
         required: false
@@ -32,17 +30,12 @@ on:
         type: string
         default: ''
 
-      # ── KernelSU (driver yang tidak ikut di source kernel) ─────────────────
-      ksu_repo:
-        description: 'KernelSU repo (cloned to KernelSU/ when the source links to it but does not ship it)'
-        required: false
-        type: string
-        default: 'https://github.com/Baka-SU/BakaSU.git'
-      ksu_ref:
-        description: 'KernelSU: branch / tag / commit'
-        required: false
-        type: string
-        default: 'main'
+      # ── BakaSU (latest main of github.com/Baka-SU/BakaSU) ─────────────────
+      enable_bakasu:
+        description: 'BakaSU + SUSFS (root), latest version. Untick for a kernel without root'
+        required: true
+        type: boolean
+        default: true
 
       # ── NoMount ───────────────────────────────────────────────────────────
       enable_nomount:
@@ -58,7 +51,7 @@ on:
 
       # ── Tuning ────────────────────────────────────────────────────────────
       stable_mode:
-        description: 'Stable mode: disables NoMount, low-RAM mode, GPU OC, GPU sysfs, swappiness and VM/zram patches (baseline build for bootloop hunting)'
+        description: 'Stable mode: disables NoMount, low-RAM mode, GPU always on, swappiness and VM/zram patches (baseline build for bootloop hunting)'
         required: true
         type: boolean
         default: false
@@ -67,16 +60,11 @@ on:
         required: true
         type: boolean
         default: true
-      gpu_oc:
-        description: 'GPU overclock: highest GPU clock in MHz to unlock (e.g. 900, 880, 850; 806 = stock G90T). Enter off to leave the GPU table untouched'
-        required: false
-        type: string
-        default: '900'
-      gpu_sysfs:
-        description: 'GPU info for Franco Kernel Manager: adds /sys/kernel/gpu/* (clock, load, min/max, freq table). Ignored in stable mode'
+      gpu_always_on:
+        description: 'GPU always on (Mali power policy always_on): less wake-up lag, uses more battery and runs warmer'
         required: true
         type: boolean
-        default: true
+        default: false
       swappiness_default:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
@@ -221,10 +209,9 @@ jobs:
 
       # ── Build tweakables (edit here, not exposed as inputs) ──────────────
       EXPECT_MTK_PLATFORM: "mt6785"   # abort early if CONFIG_MTK_PLATFORM differs; set "" for non-MediaTek kernels
-      PREFER_DTB_IMAGE: "1"           # 1 = package Image.gz-dtb when it exists, 0 = always plain Image.gz
       REMOVE_LOCALVERSION_FILES: "1"  # 1 = delete localversion* files that would be appended to uname -r
       DISABLE_LOCALVERSION_AUTO: "1"  # 1 = no -g<hash>/-dirty suffix
-      AK_GENERATE: "0"                # 1 = generate a boot-only RM6785 anykernel.sh + NEKO banner (for a plain osm0sis AnyKernel3)
+      AK_GENERATE: "1"                # 1 = kernel-only anykernel.sh (ramdisk untouched) + NEKO banner
       AK_KERNEL_STRING: "Neko Kernel" # only used when AK_GENERATE=1
       AK_AUTHOR: "KitsuNeko"          # only used when AK_GENERATE=1
 
@@ -233,14 +220,12 @@ jobs:
       INPUT_KERNEL_BRANCH: ${{ inputs.kernel_branch }}
       INPUT_DEFCONFIG: 'RM6785_defconfig'
       INPUT_FRAGMENTS: ${{ inputs.config_fragments }}
-      INPUT_KSU_REPO: ${{ inputs.ksu_repo }}
-      INPUT_KSU_REF: ${{ inputs.ksu_ref }}
+      INPUT_ENABLE_BAKASU: ${{ inputs.enable_bakasu }}
       INPUT_ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
       INPUT_NOMOUNT_REF: ${{ inputs.nomount_ref }}
       INPUT_STABLE_MODE: ${{ inputs.stable_mode }}
       INPUT_VM_TUNE: ${{ inputs.vm_tune }}
-      INPUT_GPU_OC: ${{ inputs.gpu_oc }}
-      INPUT_GPU_SYSFS: ${{ inputs.gpu_sysfs }}
+      INPUT_GPU_ALWAYS_ON: ${{ inputs.gpu_always_on }}
       INPUT_SWAPPINESS_DEFAULT: ${{ inputs.swappiness_default }}
       INPUT_SWAPPINESS_LOCK: ${{ inputs.swappiness_lock }}
       INPUT_LOWRAM_MODE: ${{ inputs.lowram_mode }}
@@ -285,7 +270,7 @@ jobs:
           # later steps. Everything is exported to $GITHUB_ENV.
           #
           # stable_mode = conservative comparison build (handy when hunting a bootloop):
-          # it switches off NoMount, low-RAM mode, GPU OC, swappiness and VM/zram patches.
+          # it switches off NoMount, low-RAM mode, GPU always on, swappiness and VM/zram patches.
           set -euo pipefail
           source "$(dirname "$0")/common.sh"
 
@@ -299,8 +284,7 @@ jobs:
           SWAPPINESS_LOCK=$(b "${INPUT_SWAPPINESS_LOCK:-false}")
           SWAPPINESS_DEFAULT=$(trim "${INPUT_SWAPPINESS_DEFAULT:-off}")
           LOWRAM_MODE=$(trim "${INPUT_LOWRAM_MODE:-off}")
-          GPU_OC=$(trim "${INPUT_GPU_OC:-off}")
-          GPU_SYSFS=$(b "${INPUT_GPU_SYSFS:-false}")
+          GPU_ALWAYS_ON=$(b "${INPUT_GPU_ALWAYS_ON:-false}")
           LOWRAM_AGGRESSIVE=$(b "${INPUT_AGGRESSIVE_DEBUG_OFF:-false}")
           ZRAM_MIN_PERCENT=$(trim "${INPUT_ZRAM_SIZE_PERCENT:-0}")
           ZRAM_MIN_PERCENT="${ZRAM_MIN_PERCENT%\%}"          # accept "100%"
@@ -315,14 +299,6 @@ jobs:
             if ! [[ "${SWAPPINESS_DEFAULT}" =~ ^[0-9]+$ ]] || [ "${SWAPPINESS_DEFAULT}" -gt 200 ]; then
               log_error "swappiness_default must be a number 0-200 or 'off' (got '${SWAPPINESS_DEFAULT}')"; exit 1
             fi
-          fi
-
-          # ── GPU OC: "off" disables the patch, otherwise a clock in MHz (or a bare OPP index < 100) ──
-          GPU_OC="${GPU_OC,,}"; GPU_OC="${GPU_OC%mhz}"
-          if [ -z "${GPU_OC}" ] || [ "${GPU_OC}" = "off" ] || [ "${GPU_OC}" = "0" ]; then
-            GPU_OC=off
-          elif ! [[ "${GPU_OC}" =~ ^[0-9]+$ ]] || [ "${GPU_OC}" -gt 1200 ]; then
-            log_error "gpu_oc must be a clock in MHz (e.g. 900) or 'off' (got '${INPUT_GPU_OC}')"; exit 1
           fi
 
           # ── zram size: 0 = unchanged ───────────────────────────────────────────────
@@ -340,7 +316,7 @@ jobs:
 
           # ── stable mode overrides everything above ─────────────────────────────────
           if [ "${STABLE}" = "1" ]; then
-            NOMOUNT=0; VM_TUNE=0; GPU_OC=off; GPU_SYSFS=0
+            NOMOUNT=0; VM_TUNE=0; GPU_ALWAYS_ON=0
             SWAPPINESS_PATCH=0; LOWRAM=0; ZRAM_MIN_PERCENT=0
             log_info "stable_mode ON: NoMount, low-RAM, swappiness and VM/zram patches are disabled."
           fi
@@ -355,8 +331,7 @@ jobs:
             echo "NOMOUNT=${NOMOUNT}"
             echo "NOMOUNT_REF=${INPUT_NOMOUNT_REF:-dev}"
             echo "VM_TUNE=${VM_TUNE}"
-            echo "GPU_OC=${GPU_OC}"
-            echo "GPU_SYSFS=${GPU_SYSFS}"
+            echo "GPU_ALWAYS_ON=${GPU_ALWAYS_ON}"
             echo "SWAPPINESS_PATCH=${SWAPPINESS_PATCH}"
             echo "SWAPPINESS_DEFAULT=${SWAPPINESS_DEFAULT}"
             echo "SWAPPINESS_LOCK=${SWAPPINESS_LOCK}"
@@ -369,7 +344,7 @@ jobs:
             echo "GF_CLANG_VERSION=${INPUT_CLANG_VERSION:-latest}"
           } >> "${GITHUB_ENV}"
 
-          log_info "Resolved: nomount=${NOMOUNT}, vm_tune=${VM_TUNE}, gpu_oc=${GPU_OC}, gpu_sysfs=${GPU_SYSFS}, swappiness=${SWAPPINESS_PATCH}(${SWAPPINESS_DEFAULT}, lock=${SWAPPINESS_LOCK}), lowram=${LOWRAM}(${ZRAM_COMP}), zram_min=${ZRAM_MIN_PERCENT}%, clang=${CLANG_TYPE}"
+          log_info "Resolved: nomount=${NOMOUNT}, vm_tune=${VM_TUNE}, gpu_always_on=${GPU_ALWAYS_ON}, swappiness=${SWAPPINESS_PATCH}(${SWAPPINESS_DEFAULT}, lock=${SWAPPINESS_LOCK}), lowram=${LOWRAM}(${ZRAM_COMP}), zram_min=${ZRAM_MIN_PERCENT}%, clang=${CLANG_TYPE}"
           CI_SCRIPT_RESOLVE_OPTIONS_EOF
           cat > .ci-scripts/telegram_common.sh <<'CI_SCRIPT_TELEGRAM_COMMON_EOF'
           #!/usr/bin/env bash
@@ -646,7 +621,7 @@ jobs:
           cat > .ci-scripts/patch_kernel.sh <<'CI_SCRIPT_PATCH_KERNEL_EOF'
           #!/usr/bin/env bash
           # Source-level patches applied to the cloned kernel (all idempotent):
-          #   GPU OC, GPU sysfs (FKM), swappiness, VM tuning, zram compressor, zram minimum size.
+          #   GPU always on, swappiness, VM tuning, zram compressor, zram minimum size.
           # Toggles come from resolve_options.sh (SWAPPINESS_PATCH, VM_TUNE, LOWRAM, ZRAM_MIN_PERCENT, ...).
           set -uo pipefail
           source "$(dirname "$0")/common.sh"
@@ -655,357 +630,40 @@ jobs:
           VM_PAGE_CLUSTER="${VM_PAGE_CLUSTER:-0}"
           VM_WATERMARK_SCALE="${VM_WATERMARK_SCALE:-30}"
 
-          # ── GPU overclock: unlock the OPPs above the stock maximum ─────────────────
-          # mtk_gpufreq_core.c keeps ONE table with every OPP (idx 0 = fastest, 900 MHz) and picks the first
-          # usable index per efuse segment (g_segment_max_opp_idx). Helio G90T (MT6785T = Realme 6) starts
-          # at idx 14/15 (~806-821 MHz); the faster rows above it are only used by the G95 (MT6785U) segment.
-          # This patch lowers that start index for the T segment (and the "unknown efuse" fallback), so the
-          # faster rows become reachable. Voltages come from the same table (no manual voltage change).
-          patch_gpu_oc() {
-            [ "${GPU_OC:-off}" = "off" ] && return 0
-            log_info "Patch GPU OC: max clock ${GPU_OC} MHz"
-            python3 - "${KERNEL_DIR}" "${GPU_OC}" <<'PY' 2>&1 | tee -a "${BUILD_LOG}"
-          import os, re, sys
-          root, want = sys.argv[1], int(sys.argv[2])
-          files = []
-          for d, _, fs in os.walk(os.path.join(root, "drivers")):
-              if "mtk_gpufreq_core.c" in fs and "mt6785" in d:
-                  files.append(os.path.join(d, "mtk_gpufreq_core.c"))
-          if not files:
-              print("[ERROR] mt6785 mtk_gpufreq_core.c not found under drivers/")
-              sys.exit(1)
-          ok = 0
-          for f in files:
-              rel = os.path.relpath(f, root)
-              src = open(f).read()
-              if "g_segment_max_opp_idx" not in src or "MT6785T_SEGMENT" not in src:
-                  print(f"[SKIP] {rel}: not the MT6785 segment driver")
-                  continue
-              # OPP table (freq per idx) from the header next to the .c; the table in the .c refers to it
-              hdr = f[:-1] + "h"
-              freqs = {}
-              if os.path.exists(hdr):
-                  h = open(hdr).read()
-                  freqs = {int(i): int(k) for i, k in re.findall(r"SEG_GPU_DVFS_FREQ(\d+)\s+\((\d+)\)", h)}
-              if want < 100:
-                  idx = want                      # bare OPP index
-              elif freqs:
-                  cand = [i for i, k in freqs.items() if k <= want * 1000]
-                  if not cand:
-                      print(f"[ERROR] {rel}: no OPP at or below {want} MHz")
-                      sys.exit(1)
-                  idx = min(cand)                 # fastest OPP not above the request
-              else:
-                  print(f"[ERROR] {rel}: OPP table not found in the header, pass an OPP index (0-42) instead")
-                  sys.exit(1)
-              if freqs and idx not in freqs:
-                  print(f"[ERROR] {rel}: OPP index {idx} does not exist")
-                  sys.exit(1)
-              t = re.compile(r"(g_segment_id == MT6785T_SEGMENT\)\s*\n\s*g_segment_max_opp_idx = )(\d+)(;)")
-              e = re.compile(r"(\n\s*else\s*\n\s*g_segment_max_opp_idx = )(\d+)(;)")
-              m_t, m_e = t.search(src), e.search(src)
-              if not m_t:
-                  print(f"[ERROR] {rel}: MT6785T segment line not found (different source?)")
-                  sys.exit(1)
-              old = m_t.group(2)
-              src = t.sub(lambda m: m.group(1) + str(idx) + m.group(3), src, count=1)
-              if m_e:
-                  src = e.sub(lambda m: m.group(1) + str(idx) + m.group(3), src, count=1)
-              open(f, "w").write(src)
-              mhz = f"{freqs[idx] // 1000} MHz" if idx in freqs else "?"
-              print(f"[PATCH] {rel}: MT6785T max OPP idx {old} -> {idx} ({mhz})")
-              ok += 1
-          sys.exit(0 if ok else 1)
+          # ── fix: SUSFS sus_map vs /proc/<pid>/map_files (kernel panic) ─────────────
+          # pass 1 counts every file-backed vma, pass 2 skips SUS_MAP ones, pass 3 then reads
+          # unfilled entries. Read only what pass 2 really stored.
+          patch_susfs_map_files() {
+            python3 - "${KERNEL_DIR}/fs/proc/base.c" <<'PY' 2>&1 | tee -a "${BUILD_LOG}"
+          import re, sys
+          p = sys.argv[1]
+          src = open(p).read()
+          a = src.find("proc_map_files_readdir(struct file")
+          b = src.find("\n}\n", a)
+          body = src[a:b]
+          if "SUSFS_IS_INODE_SUS_MAP" not in body or "nr_files = i;" in body:
+              print("[PATCH] map_files: nothing to fix")
+              sys.exit(0)
+          new, n = re.subn(r"(BUG\(\);\n\t\t\})(\n\t\}\n\tup_read\(&mm->mmap_sem\);)", r"\1\n\t\tnr_files = i;\2", body)
+          if n != 1:
+              sys.exit("[PATCH] map_files: code layout changed, fix not applied")
+          open(p, "w").write(src[:a] + new + src[b:])
+          print("[PATCH] fs/proc/base.c: map_files reads only the stored entries")
           PY
-            [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "GPU OC patch failed, stopping the build."; exit 1; }
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "map_files fix failed, stopping the build."; exit 1; }
           }
 
-          # ── GPU sysfs for Franco Kernel Manager ────────────────────────────────────
-          # Adds /sys/kernel/gpu/{gpu_busy,gpu_clock,gpu_max_clock,gpu_min_clock,gpu_freq_table,
-          # gpu_governor,gpu_available_governor} to mtk_gpufreq_core.c. That is the node set FKM's generic
-          # GPU page reads (MHz / percent). gpu_max_clock / gpu_min_clock are writable and only narrow the OPP
-          # window (Thermal / PBM limits still win). The frequency list follows g_segment_max_opp_idx, so it
-          # shows the extra OPPs unlocked by gpu_oc automatically.
-          patch_gpu_sysfs() {
-            [ "${GPU_SYSFS:-0}" = "1" ] || return 0
-            log_info "Patch GPU sysfs: /sys/kernel/gpu/* (Franco Kernel Manager GPU page)"
-            python3 - "${KERNEL_DIR}" <<'PY' 2>&1 | tee -a "${BUILD_LOG}"
-          import os, re, sys
-          root = sys.argv[1]
-
-          VARS = r'''/*
-           * OPP window set from /sys/kernel/gpu/gpu_{max,min}_clock (real OPP index).
-           * smaller index = higher frequency. Defaults mean "no user limit".
-           */
-          static unsigned int g_user_max_idx;
-          static unsigned int g_user_min_idx = UINT_MAX;
-
-          static unsigned int __mt_gpufreq_apply_user_limit(unsigned int idx)
-          {
-          	if (idx < g_user_max_idx)
-          		idx = g_user_max_idx;
-          	if (g_user_min_idx != UINT_MAX && idx > g_user_min_idx)
-          		idx = g_user_min_idx;
-
-          	return idx;
-          }
-          '''
-          HOOK = r'''	/* OPP window set by user via /sys/kernel/gpu (Thermal/PBM still win) */
-          	target_idx = __mt_gpufreq_apply_user_limit(target_idx);
-          	target_freq = g_opp_table[target_idx].gpufreq_khz;
-          '''
-          SYSFS = r'''/**
-           * ===============================================
-           * SECTION : SYSFS interface (/sys/kernel/gpu/)
-           * Nodes that Franco Kernel Manager's generic GPU page expects.
-           * All frequencies are in MHz, loading is in percent.
-           * gpu_max_clock / gpu_min_clock are writable (OPP window); the rest are RO.
-           * ===============================================
-           */
-          static struct kobject *g_gpu_kobj;
-
-          static unsigned int __mt_gpufreq_sysfs_mhz(unsigned int real_idx)
-          {
-          	if (!g_opp_table || real_idx >= g_max_opp_idx_num)
-          		return 0;
-
-          	return g_opp_table[real_idx].gpufreq_khz / 1000;
-          }
-
-          static ssize_t gpu_busy_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	unsigned int loading = 0;
-
-          	if (!mtk_get_gpu_loading(&loading))
-          		loading = 0;
-
-          	return scnprintf(buf, PAGE_SIZE, "%u\n", loading);
-          }
-
-          static ssize_t gpu_clock_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	/*
-          	 * g_cur_opp_freq is only the last programmed OPP. When the GPU is
-          	 * power-gated (MTCMOS/BUCK off) it is stale, so report the lowest
-          	 * OPP instead to reflect the idle state.
-          	 */
-          	if (!g_mtcmos_on || !g_buck_on)
-          		return scnprintf(buf, PAGE_SIZE, "%u\n",
-          				__mt_gpufreq_sysfs_mhz(g_segment_min_opp_idx));
-
-          	return scnprintf(buf, PAGE_SIZE, "%u\n", g_cur_opp_freq / 1000);
-          }
-
-          static unsigned int __mt_gpufreq_sysfs_find_idx(unsigned int mhz)
-          {
-          	unsigned int i;
-
-          	if (!g_opp_table)
-          		return UINT_MAX;
-
-          	for (i = g_segment_max_opp_idx;
-          			i <= g_segment_min_opp_idx && i < g_max_opp_idx_num; i++)
-          		if (g_opp_table[i].gpufreq_khz / 1000 == mhz)
-          			return i;
-
-          	return UINT_MAX;
-          }
-
-          static ssize_t gpu_max_clock_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	unsigned int idx = max(g_user_max_idx, g_segment_max_opp_idx);
-
-          	return scnprintf(buf, PAGE_SIZE, "%u\n", __mt_gpufreq_sysfs_mhz(idx));
-          }
-
-          static ssize_t gpu_max_clock_store(struct kobject *kobj,
-          		struct kobj_attribute *attr, const char *buf, size_t count)
-          {
-          	unsigned int mhz, idx;
-
-          	if (kstrtouint(buf, 10, &mhz))
-          		return -EINVAL;
-
-          	idx = __mt_gpufreq_sysfs_find_idx(mhz);
-          	if (idx == UINT_MAX)
-          		return -EINVAL;
-
-          	mutex_lock(&mt_gpufreq_lock);
-          	g_user_max_idx = idx;
-          	/* keep min <= max: lower the floor if it is above the new ceiling */
-          	if (g_user_min_idx != UINT_MAX && g_user_min_idx < idx)
-          		g_user_min_idx = idx;
-          	mutex_unlock(&mt_gpufreq_lock);
-
-          	/* apply right away instead of waiting for the next GED request */
-          	mt_gpufreq_target(g_cur_opp_idx, true);
-
-          	return count;
-          }
-
-          static ssize_t gpu_min_clock_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	unsigned int idx = min(g_user_min_idx, g_segment_min_opp_idx);
-
-          	return scnprintf(buf, PAGE_SIZE, "%u\n", __mt_gpufreq_sysfs_mhz(idx));
-          }
-
-          static ssize_t gpu_min_clock_store(struct kobject *kobj,
-          		struct kobj_attribute *attr, const char *buf, size_t count)
-          {
-          	unsigned int mhz, idx;
-
-          	if (kstrtouint(buf, 10, &mhz))
-          		return -EINVAL;
-
-          	idx = __mt_gpufreq_sysfs_find_idx(mhz);
-          	if (idx == UINT_MAX)
-          		return -EINVAL;
-
-          	mutex_lock(&mt_gpufreq_lock);
-          	g_user_min_idx = idx;
-          	/* keep min <= max: raise the ceiling if it is below the new floor */
-          	if (g_user_max_idx > idx)
-          		g_user_max_idx = idx;
-          	mutex_unlock(&mt_gpufreq_lock);
-
-          	mt_gpufreq_target(g_cur_opp_idx, true);
-
-          	return count;
-          }
-
-          static ssize_t gpu_freq_table_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	ssize_t len = 0;
-          	unsigned int i;
-
-          	for (i = g_segment_max_opp_idx;
-          			i <= g_segment_min_opp_idx && i < g_max_opp_idx_num; i++)
-          		len += scnprintf(buf + len, PAGE_SIZE - len, "%s%u",
-          				(i == g_segment_max_opp_idx) ? "" : " ",
-          				__mt_gpufreq_sysfs_mhz(i));
-
-          	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
-
-          	return len;
-          }
-
-          static ssize_t gpu_governor_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	return scnprintf(buf, PAGE_SIZE, "ged_dvfs\n");
-          }
-
-          static ssize_t gpu_available_governor_show(struct kobject *kobj,
-          		struct kobj_attribute *attr, char *buf)
-          {
-          	return scnprintf(buf, PAGE_SIZE, "ged_dvfs\n");
-          }
-
-          static struct kobj_attribute g_gpufreq_attr_busy = __ATTR_RO(gpu_busy);
-          static struct kobj_attribute g_gpufreq_attr_clock = __ATTR_RO(gpu_clock);
-          static struct kobj_attribute g_gpufreq_attr_max = __ATTR_RW(gpu_max_clock);
-          static struct kobj_attribute g_gpufreq_attr_min = __ATTR_RW(gpu_min_clock);
-          static struct kobj_attribute g_gpufreq_attr_table = __ATTR_RO(gpu_freq_table);
-          static struct kobj_attribute g_gpufreq_attr_gov = __ATTR_RO(gpu_governor);
-          static struct kobj_attribute g_gpufreq_attr_avail_gov =
-          		__ATTR_RO(gpu_available_governor);
-
-          static struct attribute *g_gpufreq_sysfs_attrs[] = {
-          	&g_gpufreq_attr_busy.attr,
-          	&g_gpufreq_attr_clock.attr,
-          	&g_gpufreq_attr_max.attr,
-          	&g_gpufreq_attr_min.attr,
-          	&g_gpufreq_attr_table.attr,
-          	&g_gpufreq_attr_gov.attr,
-          	&g_gpufreq_attr_avail_gov.attr,
-          	NULL,
-          };
-
-          static const struct attribute_group g_gpufreq_sysfs_group = {
-          	.attrs = g_gpufreq_sysfs_attrs,
-          };
-
-          static int __mt_gpufreq_create_sysfs(void)
-          {
-          	int ret;
-
-          	if (g_gpu_kobj)
-          		return 0;
-
-          	g_gpu_kobj = kobject_create_and_add("gpu", kernel_kobj);
-          	if (!g_gpu_kobj) {
-          		gpufreq_pr_err(
-          				"@%s: fail to create /sys/kernel/gpu\n",
-          				__func__);
-          		return -ENOMEM;
-          	}
-
-          	ret = sysfs_create_group(g_gpu_kobj, &g_gpufreq_sysfs_group);
-          	if (ret) {
-          		gpufreq_pr_err(
-          				"@%s: fail to create sysfs group, ret = %d\n",
-          				__func__, ret);
-          		kobject_put(g_gpu_kobj);
-          		g_gpu_kobj = NULL;
-          	}
-
-          	return ret;
-          }
-          '''
-          CALL = r'''	/* /sys/kernel/gpu/* for Franco Kernel Manager (non-fatal on failure) */
-          	__mt_gpufreq_create_sysfs();
-          '''
-
-          files = []
-          for d, _, fs in os.walk(os.path.join(root, "drivers")):
-              if "mtk_gpufreq_core.c" in fs and "mt6785" in d:
-                  files.append(os.path.join(d, "mtk_gpufreq_core.c"))
-          if not files:
-              print("[ERROR] mt6785 mtk_gpufreq_core.c not found under drivers/")
-              sys.exit(1)
-
-          ok = 0
-          for f in files:
-              rel = os.path.relpath(f, root)
-              src = open(f).read()
-              if "g_segment_max_opp_idx" not in src or "mt_gpufreq_target" not in src:
-                  print(f"[SKIP] {rel}: not the MT6785 segment driver")
-                  continue
-              if "g_gpufreq_sysfs_group" in src:
-                  print(f"[PATCH] {rel}: /sys/kernel/gpu already present, no change")
-                  ok += 1
-                  continue
-
-              def once(pattern, text, what, flags=0):
-                  n = len(re.findall(pattern, text, flags))
-                  if n != 1:
-                      print(f"[ERROR] {rel}: anchor for {what} found {n}x (expected 1) - different source?")
-                      sys.exit(1)
-
-              a_vars  = r"^static unsigned int g_fixed_freq;\n"
-              a_hook  = r"^\t/\* OPP freq is limited by Thermal/Power/PBM \*/\n"
-              a_sysfs = r"^/\*\*\n \* =+\n \* SECTION : Local functions definition\n"
-              a_call  = r"^\t__mt_gpufreq_init_others\(\);\n"
-              for pat, what in ((a_vars, "state variables"), (a_hook, "mt_gpufreq_target hook"),
-                                (a_sysfs, "sysfs section"), (a_call, "probe call")):
-                  once(pat, src, what, re.M)
-
-              src = re.sub(a_vars,  lambda m: VARS + "\n" + m.group(0), src, count=1, flags=re.M)
-              src = re.sub(a_hook,  lambda m: HOOK + "\n" + m.group(0), src, count=1, flags=re.M)
-              src = re.sub(a_sysfs, lambda m: SYSFS + "\n" + m.group(0), src, count=1, flags=re.M)
-              src = re.sub(a_call,  lambda m: m.group(0) + "\n" + CALL, src, count=1, flags=re.M)
-              open(f, "w").write(src)
-              print(f"[PATCH] {rel}: added /sys/kernel/gpu/* (FKM GPU page)")
-              ok += 1
-          sys.exit(0 if ok else 1)
-          PY
-            [ "${PIPESTATUS[0]}" -eq 0 ] || { log_error "GPU sysfs patch failed, stopping the build."; exit 1; }
+          # ── GPU always on: make "always_on" the default Mali power policy ──────────
+          patch_gpu_always_on() {
+            [ "${GPU_ALWAYS_ON:-0}" = "1" ] || return 0
+            local f n=0
+            for f in "${KERNEL_DIR}"/drivers/misc/mediatek/gpu/gpu_mali/mali_bifrost/mali-*/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c; do
+              grep -q 'pm_current_policy = all_policy_list\[0\];' "$f" || continue
+              sed -i 's/pm_current_policy = all_policy_list\[0\];/pm_current_policy = \&kbase_pm_always_on_policy_ops;/' "$f"
+              n=$((n+1))
+            done
+            [ "$n" -gt 0 ] || { log_error "GPU always on: Mali power policy not found."; exit 1; }
+            log_success "GPU always on: default power policy set to always_on (${n} driver version(s))."
           }
 
           # ── swappiness (max 100 -> 200, default value, optional lock) ──────────────
@@ -1153,8 +811,8 @@ jobs:
             [ "${PIPESTATUS[0]}" -eq 0 ] || log_warn "zram size patch skipped (see message above)."
           }
 
-          patch_gpu_oc
-          patch_gpu_sysfs
+          patch_susfs_map_files
+          patch_gpu_always_on
           patch_swappiness
           patch_vm_tuning
           patch_zram_compressor
@@ -1182,6 +840,30 @@ jobs:
 
           log_success "KernelSU: $(git -C KernelSU log -1 --format='%h %s')"
           CI_SCRIPT_SETUP_KSU_EOF
+          cat > .ci-scripts/check_base_c.sh <<'CI_SCRIPT_CHECK_BASE_EOF'
+          #!/usr/bin/env bash
+          # Recheck fs/proc/base.c: stop the build if the SUSFS map_files panic fix is missing.
+          set -euo pipefail
+          source "$(dirname "$0")/common.sh"
+          python3 - "${KERNEL_DIR}/fs/proc/base.c" <<'PY' || { log_error "base.c recheck FAILED: this kernel could panic on /proc/<pid>/map_files."; exit 1; }
+          import re, sys
+          src = open(sys.argv[1]).read()
+          a = src.find("proc_map_files_readdir(struct file")
+          if a < 0:
+              sys.exit("proc_map_files_readdir not found")
+          body = src[a:src.find("\n}\n", a)]
+          if "SUSFS_IS_INODE_SUS_MAP" not in body:
+              print("[CHECK] base.c: no SUS_MAP filter in map_files, fix not needed")
+              sys.exit(0)
+          code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+          if not re.search(r"BUG\(\);\s*\}\s*nr_files\s*=\s*i\s*;\s*\}\s*up_read\(&mm->mmap_sem\);", code):
+              sys.exit("'nr_files = i;' is missing or in the wrong place")
+          if not re.search(r"if\s*\(fa\)\s*flex_array_free\(fa\);\s*mmput", code):
+              sys.exit("flex_array_free(fa) is not guarded by 'if (fa)'")
+          print("[CHECK] base.c: map_files fix OK")
+          PY
+          log_success "base.c recheck passed."
+          CI_SCRIPT_CHECK_BASE_EOF
           cat > .ci-scripts/setup_nomount.sh <<'CI_SCRIPT_SETUP_NOMOUNT_EOF'
           #!/usr/bin/env bash
           # Integrates NoMount (VFS path redirection, https://github.com/maxsteeel/nomount) into the kernel source
@@ -1430,8 +1112,15 @@ jobs:
             olddefconfig
           }
 
+          # unticked: the driver is still fetched (Kconfig needs it) but the option is switched off
+          if [ "${INPUT_ENABLE_BAKASU:-true}" != "true" ]; then
+            log_info "BakaSU disabled: CONFIG_KSU off (SUSFS goes with it)."
+            bash "${SC}" --file "${OUT_DIR}/.config" -d KSU
+            make "${MAKE_ARGS[@]}" olddefconfig >> "${BUILD_LOG}" 2>&1
+          fi
+
           # a KernelSU fork without SUSFS support drops the option silently
-          if grep -qs '^CONFIG_KSU_SUSFS=y' "arch/${ARCH}/configs/${DEFCONFIG_LIST[0]}" && \
+          if [ "${INPUT_ENABLE_BAKASU:-true}" = "true" ] && grep -qs '^CONFIG_KSU_SUSFS=y' "arch/${ARCH}/configs/${DEFCONFIG_LIST[0]}" && \
              ! grep -q '^CONFIG_KSU_SUSFS=y' "${OUT_DIR}/.config"; then
             log_error "CONFIG_KSU_SUSFS was dropped: this KernelSU repo/ref does not support SUSFS."; exit 1
           fi
@@ -1471,13 +1160,10 @@ jobs:
 
           boot="out/arch/arm64/boot"
 
-          # Image.gz-dtb (DTB appended) is preferred when it exists; PREFER_DTB_IMAGE=0 forces plain Image.gz
-          if   [ "${PREFER_DTB_IMAGE:-1}" = "1" ] && [ -f "${boot}/Image.gz-dtb" ]; then KERNEL_IMG="${boot}/Image.gz-dtb"
-          elif [ -f "${boot}/Image.gz" ]; then KERNEL_IMG="${boot}/Image.gz"
-          elif [ -f "${boot}/Image.gz-dtb" ]; then KERNEL_IMG="${boot}/Image.gz-dtb"
-          elif [ -f "${boot}/Image" ];    then KERNEL_IMG="${boot}/Image"
-          else
-            log_error "No kernel image found in ${boot} — build failed. See: grep -iE 'error:' logs/errors.log"
+          # RM6785 needs the DTB appended: package Image.gz-dtb only, never a fallback image
+          KERNEL_IMG="${boot}/Image.gz-dtb"
+          if [ ! -f "${KERNEL_IMG}" ]; then
+            log_error "Image.gz-dtb not found in ${boot}. See: grep -iE 'error:' logs/errors.log"
             exit 1
           fi
 
@@ -1502,7 +1188,7 @@ jobs:
           AK_KERNEL_STRING="${AK_KERNEL_STRING:-Neko Kernel}"
           AK_AUTHOR="${AK_AUTHOR:-KitsuNeko}"
           # Models allowed to flash (do.devicecheck=1), space separated
-          AK_DEVICES="${AK_DEVICES:-RMX2151 rmx2151 RMX2161 rmx2161 RMX2001 rmx2001 RMX2002 rmx2002 RMX2002L1 rmx2002L1 RMX2001L1 rmx2001L1 RMX2003 RMX2153 RMX2153L1 RMX2156 RMX2163 RMX2161L1 RMX2163L1 RMX3031 IN2023 GM1917 RM6785 rm6785 wasabi}"
+          AK_DEVICES="${AK_DEVICES:-RM6785 RMX2001 RMX2001L1 RMX2002 RMX2002L1 RMX2003 RMX2005L1 RMX2151 RMX2151L1 RMX2153 RMX2153L1 RMX2155 RMX2155L1 RMX2156 RMX2156L1 RMX2161 RMX2161L1 RMX2163 RMX2163L1}"
 
           # Writes a boot-only RM6785 anykernel.sh (no leftover example ramdisk code from upstream)
           write_anykernel_sh() {
@@ -1544,9 +1230,9 @@ jobs:
           . tools/ak3-core.sh;
 
           # boot install
-          dump_boot;
+          split_boot;
 
-          write_boot;
+          flash_boot;
           ## end boot install
           EOT
           }
@@ -1597,7 +1283,7 @@ jobs:
 
           ZIP_NAME="${ZIP_NAME_PREFIX}-RM6785-Stock"
           [ "${NOMOUNT:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-NoMount"
-          [ "${GPU_OC:-off}" != "off" ] && ZIP_NAME="${ZIP_NAME}-GPUOC"
+          [ "${GPU_ALWAYS_ON:-0}" = "1" ] && ZIP_NAME="${ZIP_NAME}-GPUAlwaysOn"
           [ "${STABLE:-0}" = "1" ]  && ZIP_NAME="${ZIP_NAME}-Stable"
           ZIP_NAME="${ZIP_NAME}-${TIMESTAMP}"
 
@@ -1651,10 +1337,8 @@ jobs:
             zr="min ${ZRAM_MIN_PERCENT}% RAM"
           fi
 
-          gpu="off"
-          [ "${GPU_OC:-off}" != "off" ] && gpu="max ${GPU_OC} MHz"
-          fkm="off"
-          [ "${GPU_SYSFS:-0}" = "1" ] && fkm="on (/sys/kernel/gpu)"
+          gpu="default"
+          [ "${GPU_ALWAYS_ON:-0}" = "1" ] && gpu="always on"
 
           # ── toolchain ───────────────────────────────────────────────────────────────
           case "${CLANG_TYPE:-}" in
@@ -1679,8 +1363,7 @@ jobs:
           printf '*Time:* %s\n'        "${TIME_ESC}"                    >> "$CAPTION_FILE"
           printf '*Build Variant:* %s\n' "${VARIANT_ESC}"               >> "$CAPTION_FILE"
           printf '*Kernel:* %s\n'      "$(esc "${KERNEL_RELEASE:-?}")"  >> "$CAPTION_FILE"
-          printf '*GPU OC:* %s\n'     "$(esc "${gpu}")"                >> "$CAPTION_FILE"
-          printf '*GPU sysfs \\(FKM\\):* %s\n' "$(esc "${fkm}")"      >> "$CAPTION_FILE"
+          printf '*GPU:* %s\n'     "$(esc "${gpu}")"                >> "$CAPTION_FILE"
           printf '*Swappiness:* %s\n'  "$(esc "${swap}")"               >> "$CAPTION_FILE"
           printf '*Zram:* %s\n'        "$(esc "${zr}")"                 >> "$CAPTION_FILE"
           printf '*Clang:* %s\n'       "${CLANG_ESC}"                   >> "$CAPTION_FILE"
@@ -1830,6 +1513,10 @@ jobs:
       # ── Source patches (swappiness, VM tuning, zram) ─────────────────
       - name: Patch Kernel Source
         run: bash .ci-scripts/patch_kernel.sh
+
+      # ── Recheck base.c ────────────────────────────────────────────────────
+      - name: Recheck base.c
+        run: bash .ci-scripts/check_base_c.sh
 
       # ── KernelSU ──────────────────────────────────────────────────────────
       - name: Setup KernelSU
