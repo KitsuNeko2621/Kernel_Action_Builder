@@ -6,6 +6,8 @@ name: Build Kernel 4.14 (AIO)
 # scripts that this file writes to .ci-scripts/ at the start of the run, so it works as a single file.
 
 on:
+  schedule:
+    - cron: '0 0 * * *'   # cek manager baru tiap hari 07.00 WIB (kernel tidak di-build)
   workflow_dispatch:
     inputs:
       # ── Kernel source ─────────────────────────────────────────────────────
@@ -164,6 +166,12 @@ on:
 permissions:
   contents: read
 
+# Signature key manager custom: dipakai kernel (Kbuild) dan job manager
+env:
+  KSU_EXPECTED_SIZE: "0x2cc"
+  KSU_EXPECTED_HASH: "6132d80e995cbe5abea0e04857c5ad76fb5965c35204b04e4123652662b8e279"
+  VERSION_SUFFIX: "-hihu"
+
 jobs:
   # ── Toolchain tag listing (runs instead of the build when list_tags is on) ─
   list-tags:
@@ -215,7 +223,7 @@ jobs:
             | jq -r '.[] | select(.draft|not) | "  " + .tag_name'
 
   build:
-    if: ${{ format('{0}', inputs.list_tags) != 'true' }}
+    if: ${{ github.event_name != 'schedule' && format('{0}', inputs.list_tags) != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
@@ -1701,3 +1709,141 @@ jobs:
         env:
           CUSTOM_NOTE: ${{ inputs.custom_note }}
         run: bash .ci-scripts/notify_failure.sh
+
+  # ── Manager BakaSU (main): patch, tanda tangani, kirim ke Telegram ──
+  manager:
+    if: ${{ github.event_name == 'schedule' || (format('{0}', inputs.list_tags) != 'true' && format('{0}', inputs.enable_ksu) == 'true' && inputs.ksu_variant == 'BakaSU') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: main
+            pkg: com.test.kranul
+    env:
+      NEW_PKG: ${{ matrix.pkg }}
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - name: Cari build terbaru
+        id: find
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
+        run: |
+          RUN=$(gh run list -R Baka-SU/BakaSU -w build-manager.yml -b main -s success -e push -L 1 \
+                  --json databaseId,headBranch -q '.[0] // empty | "\(.databaseId) \(.headBranch)"')
+          if [ -z "$RUN" ]; then echo "Belum ada build $CHANNEL."; exit 0; fi
+          echo "id=${RUN%% *}" >> "$GITHUB_OUTPUT"
+          echo "branch=${RUN#* }" >> "$GITHUB_OUTPUT"
+
+      - name: Sudah pernah dikirim?
+        id: sent
+        if: steps.find.outputs.id != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.txt
+          key: manager-sent-${{ matrix.channel }}-${{ steps.find.outputs.id }}
+          lookup-only: true
+
+      - name: Tandai apakah perlu diproses
+        if: steps.find.outputs.id != '' && (steps.sent.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch')
+        run: echo "NEW=1" >> "$GITHUB_ENV"
+
+      - name: Download manager
+        if: env.NEW == '1'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
+          RUN_ID: ${{ steps.find.outputs.id }}
+        run: |
+          gh run download "$RUN_ID" -R Baka-SU/BakaSU -n Manager-release -D upstream
+          APK=$(find upstream -name '*arm64-v8a*.apk' ! -name '*wear*' | head -n1)
+          test -n "$APK" || { ls -R upstream; exit 1; }
+          cp "$APK" upstream.apk
+
+      - name: Patch dan sign
+        if: env.NEW == '1'
+        env:
+          KS_B64: ${{ secrets.MANAGER_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.MANAGER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KS_B64" || { echo "::error::Secret MANAGER_KEYSTORE_B64 belum diisi"; exit 1; }
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar
+          java -jar apktool.jar d -f -o src upstream.apk
+          cat > patch.py <<'PY'
+          import os, re, glob
+          new, suf = os.environ["NEW_PKG"], os.environ["VERSION_SUFFIX"]
+          def rd(p): return open(p, encoding="utf-8").read()
+          def wr(p, t): open(p, "w", encoding="utf-8").write(t)
+
+          man = rd("src/AndroidManifest.xml")
+          old = re.search(r'package="([^"]+)"', man).group(1)
+          wr("src/AndroidManifest.xml", man.replace(old, new))
+
+          yml = rd("src/apktool.yml")
+          ver = re.search(r"versionName: (\S+)", yml).group(1)
+          code = re.search(r"versionCode: '?(\d+)", yml).group(1)
+          wr("src/apktool.yml", yml.replace("versionName: " + ver, "versionName: " + ver + suf))
+
+          nid = re.search(r'name="unofficial_version_notice" id="(0x[0-9a-f]+)"', rd("src/res/values/public.xml")).group(1)
+          check = re.compile(r"(iget-boolean (v\d+), \S+ \S+:Z\s+(?:\.line \d+\s+)*)if-nez \2, (:cond_\w+)")
+          banner = 0
+          for f in glob.glob("src/smali*/**/*.smali", recursive=True):
+              t = o = rd(f)
+              t = t.replace(old, new)
+              t = t.replace('"%s"' % ver, '"%s%s"' % (ver, suf)).replace('"%s (%s)"' % (ver, code), '"%s%s (%s)"' % (ver, suf, code))
+              use = re.search(r"const v\d+, %s\b" % nid, t)
+              if use:
+                  hits = list(check.finditer(t, 0, use.start()))
+                  if hits:
+                      m = hits[-1]
+                      t = t[:m.start()] + m.group(1) + "goto/16 " + m.group(3) + t[m.end():]
+                      banner += 1
+              if t != o: wr(f, t)
+          if banner != 1:
+              print("::warning::Banner tidak di-patch (cocok: %d), kode upstream berubah" % banner)
+          print("patched", old, "->", new, ver + suf, code, "banner", banner)
+          with open("version.txt", "w") as v: v.write(ver + suf + "_" + code)
+          PY
+          python3 patch.py
+          java -jar apktool.jar b src -o unsigned.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+          echo "$KS_B64" | base64 -d > ks.jks
+          OUT="BakaSU_$(cat version.txt)_${NEW_PKG}.apk"
+          "$BT/apksigner" sign --ks ks.jks --ks-pass env:KS_PASS \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false \
+            --out "$OUT" aligned.apk
+          rm -f ks.jks
+          "$BT/apksigner" verify --print-certs "$OUT" | grep -q "$KSU_EXPECTED_HASH" \
+            || { echo "::error::Signature APK tidak cocok dengan KSU_EXPECTED_HASH"; exit 1; }
+          echo "APK=$OUT" >> "$GITHUB_ENV"
+
+      - name: Upload artifact manager
+        if: env.NEW == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-${{ matrix.channel }}-${{ github.run_number }}
+          path: ${{ env.APK }}
+          retention-days: 14
+
+      - name: Kirim ke Telegram
+        if: env.NEW == '1'
+        env:
+          BOT: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BRANCH: ${{ steps.find.outputs.branch }}
+        run: |
+          test -n "$BOT" && test -n "$CHAT" || { echo "::error::Secret Telegram belum diisi"; exit 1; }
+          RESP=$(curl -sS -F chat_id="$CHAT" -F document=@"$APK" \
+            -F caption="BakaSU Manager $CHANNEL (branch $BRANCH) - $NEW_PKG" \
+            "https://api.telegram.org/bot${BOT}/sendDocument")
+          echo "$RESP" | grep -q '"ok":true' || { echo "::error::Telegram menolak: $RESP"; exit 1; }
+          echo sent > sent.txt
+
+      - name: Catat sudah terkirim
+        if: env.NEW == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: sent.txt
+          key: manager-sent-${{ matrix.channel }}-${{ steps.find.outputs.id }}
