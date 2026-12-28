@@ -93,8 +93,9 @@ on:
         options:
           - 'perf+hmp'
           - 'perf'
+          - 'hmp'
           - 'off'
-        default: 'perf+hmp'
+        default: 'off'
       swappiness_default:
         description: 'Swappiness patch: default 0-200 (max raised to 200). Enter off to leave swappiness untouched'
         required: false
@@ -1189,6 +1190,7 @@ jobs:
             case "${ROM_SCHED:-off}" in
               off) return 0 ;;
               perf) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER) ;;
+              hmp) opts=(SCHED_HMP SCHED_HMP_PLUS) ;;
               perf+hmp) opts=(MTK_PERF_OBSERVER MTK_PERF_TRACKER SCHED_HMP SCHED_HMP_PLUS) ;;
               *) log_error "Unknown rom_sched: ${ROM_SCHED}"; exit 1 ;;
             esac
