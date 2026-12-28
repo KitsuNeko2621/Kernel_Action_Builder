@@ -1201,21 +1201,25 @@ jobs:
             log_success "rom_sched=${ROM_SCHED} applied."
           }
 
-          # ── Tuning tetap: Full LTO, 300 Hz, BBR, Deadline ───────────────────────────
+          # ── Tuning tetap: Full LTO, 500 Hz, BBR, Deadline ───────────────────────────
           apply_perf_config() {
             local cfg="${OUT_DIR}/.config" want
             bash "${SC}" --file "${cfg}" \
               -e LTO -e LTO_CLANG -d LTO_NONE -d THINLTO \
-              -d HZ_100 -d HZ_250 -d HZ_1000 -e HZ_300 \
+              -d HZ_100 -d HZ_250 -d HZ_300 -d HZ_1000 -e HZ_500 \
               -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_FQ \
               -d DEFAULT_BIC -d DEFAULT_CUBIC -d DEFAULT_WESTWOOD -d DEFAULT_HTCP -d DEFAULT_RENO -e DEFAULT_BBR \
-              -e IOSCHED_DEADLINE -d DEFAULT_CFQ -d DEFAULT_NOOP -e DEFAULT_DEADLINE
+              -e IOSCHED_DEADLINE -d DEFAULT_CFQ -d DEFAULT_NOOP -e DEFAULT_DEADLINE \
+              -d HZ_PERIODIC -d NO_HZ_FULL -e NO_HZ_IDLE \
+              -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT -e HIGH_RES_TIMERS \
+              -d KSU_SUSFS_ENABLE_LOG
             olddefconfig
-            for want in 'CONFIG_LTO_CLANG=y' 'CONFIG_HZ=300' 'CONFIG_DEFAULT_TCP_CONG="bbr"' 'CONFIG_DEFAULT_IOSCHED="deadline"'; do
+            for want in 'CONFIG_LTO_CLANG=y' 'CONFIG_HZ=500' 'CONFIG_DEFAULT_TCP_CONG="bbr"' 'CONFIG_DEFAULT_IOSCHED="deadline"' 'CONFIG_NO_HZ_IDLE=y' 'CONFIG_PREEMPT=y' 'CONFIG_HIGH_RES_TIMERS=y'; do
               grep -qxF "${want}" "${cfg}" || { log_error "Tuning gagal: ${want} tidak ada di .config"; exit 1; }
             done
+            if grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y' "${cfg}"; then log_error "Log SUSFS masih aktif."; exit 1; fi
             if grep -q '^CONFIG_THINLTO=y' "${cfg}"; then log_error "ThinLTO masih aktif."; exit 1; fi
-            log_success "Full LTO, 300 Hz, BBR, Deadline aktif."
+            log_success "Full LTO, 500 Hz, BBR, Deadline aktif."
           }
 
           # ── NoMount ─────────────────────────────────────────────────────────────────
@@ -1508,6 +1512,7 @@ jobs:
           printf '*Time:* %s\n'          "${TIME_ESC}"    >> "$CAPTION_FILE"
           printf '*Build Variant:* %s\n' "${VARIANT_ESC}" >> "$CAPTION_FILE"
           printf '*Clang:* %s\n'         "${CLANG_ESC}"   >> "$CAPTION_FILE"
+          printf '*Scheduler:* %s\n'     "$(esc "${ROM_SCHED:-off}")" >> "$CAPTION_FILE"
 
           resp="$(curl -sS --max-time 300 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
             -F chat_id="${TELEGRAM_CHAT_ID}" \
@@ -1564,6 +1569,11 @@ jobs:
           fi
 
           printf '*Build Variant:* %s\n' "$(esc "${VARIANT_TAG}")" >> "$MSG_FILE"
+          
+          # stable_mode forces the scheduler options off, even when the options were not resolved yet
+          SCHED_TAG="${ROM_SCHED:-${INPUT_ROM_SCHED:-off}}"
+          [ "${INPUT_STABLE_MODE:-false}" = "true" ] && SCHED_TAG="off"
+          printf '*Scheduler:* %s\n' "$(esc "${SCHED_TAG}")" >> "$MSG_FILE"
 
           if [ -n "${CUSTOM_NOTE}" ]; then
             printf '\n*Note:* %s\n' "$(esc "${CUSTOM_NOTE}")" >> "$MSG_FILE"
