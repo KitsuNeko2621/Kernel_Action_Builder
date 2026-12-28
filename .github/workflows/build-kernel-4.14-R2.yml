@@ -1214,11 +1214,13 @@ jobs:
               -e IOSCHED_DEADLINE -d DEFAULT_CFQ -d DEFAULT_NOOP -e DEFAULT_DEADLINE \
               -d HZ_PERIODIC -d NO_HZ_FULL -e NO_HZ_IDLE \
               -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT -e HIGH_RES_TIMERS \
-              -d KSU_SUSFS_ENABLE_LOG
+              -d KSU_SUSFS_ENABLE_LOG \
+              -d ANDROID_SIMPLE_LMK -e PSI -d PSI_DEFAULT_DISABLED
             olddefconfig
-            for want in 'CONFIG_LTO_CLANG=y' 'CONFIG_HZ=500' 'CONFIG_DEFAULT_TCP_CONG="bbr"' 'CONFIG_DEFAULT_IOSCHED="deadline"' 'CONFIG_NO_HZ_IDLE=y' 'CONFIG_PREEMPT=y' 'CONFIG_HIGH_RES_TIMERS=y'; do
+            for want in 'CONFIG_LTO_CLANG=y' 'CONFIG_HZ=500' 'CONFIG_DEFAULT_TCP_CONG="bbr"' 'CONFIG_DEFAULT_IOSCHED="deadline"' 'CONFIG_NO_HZ_IDLE=y' 'CONFIG_PREEMPT=y' 'CONFIG_HIGH_RES_TIMERS=y' 'CONFIG_PSI=y'; do
               grep -qxF "${want}" "${cfg}" || { log_error "Tuning gagal: ${want} tidak ada di .config"; exit 1; }
             done
+            if grep -q '^CONFIG_ANDROID_SIMPLE_LMK=y' "${cfg}"; then log_error "Simple LMK masih aktif."; exit 1; fi
             if grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y' "${cfg}"; then log_error "Log SUSFS masih aktif."; exit 1; fi
             if grep -q '^CONFIG_THINLTO=y' "${cfg}"; then log_error "ThinLTO masih aktif."; exit 1; fi
             log_success "Full LTO, 500 Hz, BBR, Deadline aktif."
