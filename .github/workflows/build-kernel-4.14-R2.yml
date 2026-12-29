@@ -22,9 +22,15 @@ on:
         type: string
         default: 'https://github.com/KitsuNeko2621/android_kernel_realme_mt6785-4.14.git'
       kernel_branch:
-        description: 'Kernel Branch (empty = repository default branch)'
-        required: false
-        type: string
+        description: 'Kernel Branch'
+        required: true
+        type: choice
+        options:
+          # BRANCHES-START
+          - '4.14'
+          - '4.14-MGLRU'
+          - '4.14-MGLRU-test'
+          # BRANCHES-END
         default: '4.14'
       config_fragments:
         description: 'Config fragments, space-separated (empty = none)'
