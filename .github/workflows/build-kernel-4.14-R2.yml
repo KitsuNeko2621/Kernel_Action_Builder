@@ -29,9 +29,10 @@ on:
           # BRANCHES-START
           - '4.14'
           - '4.14-MGLRU'
+          - '4.14-MGLRU-V15'
           - '4.14-MGLRU-test'
           # BRANCHES-END
-        default: '4.14'
+        default: '4.14-MGLRU'
       config_fragments:
         description: 'Config fragments, space-separated (empty = none)'
         required: false
